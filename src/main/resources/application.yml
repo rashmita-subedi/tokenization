@@ -1,0 +1,73 @@
+﻿server:
+  port: 8091
+
+spring:
+  application:
+    name: tokenization-agent
+  # Bank vault. H2 file DB for a simple start; point this at the bank's own Postgres/Oracle in production.
+  datasource:
+    url: jdbc:h2:file:./data/bank-vault;AUTO_SERVER=TRUE
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+  # mTLS to central: define a bundle here and set agent.central.ssl-bundle: central
+  # ssl:
+  #   bundle:
+  #     jks:
+  #       central:
+  #         keystore:  { location: file:./certs/agent-client.p12, password: changeit, type: PKCS12 }
+  #         truststore: { location: file:./certs/central-ca.p12,  password: changeit, type: PKCS12 }
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+agent:
+  central:
+    # Existing customer-be (central module). Unchanged; reached only with tokens.
+    base-url: http://localhost:8081
+    ssl-bundle: ""
+    timeout: 30s
+
+  # JSON field name -> PI type. Matched case-insensitively at any depth of the request body.
+  pi-fields:
+    customerNumber: MOBILE
+    mobileNumber: MOBILE
+    accountNumber: ACCOUNT
+    bankCustomerAccountNumber: ACCOUNT
+    accountName: NAME
+    firstName: NAME
+    middleName: NAME
+    lastName: NAME
+    email: EMAIL
+    address: TEXT
+
+  validation:
+    # Same default as customer-be RegexConstant.MOBILE_NUMBER
+    default-mobile-regex: "^9[6-8][0-9]{8}$"
+    mobile-regex-by-bank:
+      NARBNPKA: "^9[6-8][0-9]{8}$"
+    account-regex: "^[a-zA-Z0-9-]{1,30}$"
+    email-regex: "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+
+  reveal:
+    # Detokenize central responses before returning them to the bank's client module (on-prem only).
+    on-responses: true
+    # Purposes accepted by POST /agent/reveal (step 5 in the diagram).
+    allowed-purposes: [OTP, SMS, SUPPORT_VIEW, BANK_REPORT, CBS_POSTING]
+
+  keys:
+    # local   = dev key file (auto-generated on first run)
+    # openbao = read keys from OpenBao KV v2
+    provider: local
+    local-file: ./data/keys.properties
+    openbao:
+      address: http://127.0.0.1:8200
+      token: ${OPENBAO_TOKEN:}
+      mount: secret
+      path: tokenization-agent
+      cache-ttl: 5m
