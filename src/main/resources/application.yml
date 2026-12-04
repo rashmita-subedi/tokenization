@@ -1,0 +1,58 @@
+# Development defaults: H2 in memory and a local key file. Production uses application-prod.yml.
+server:
+  port: 8093
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+
+spring:
+  application:
+    name: bank-vault
+  datasource:
+    url: jdbc:h2:mem:vault;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  flyway:
+    enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+vault:
+  bank-code: DEV
+  keys:
+    provider: local
+    allow-local: true
+    local-file: ./data/dev-keys.properties
+  # key-sha256 = SHA-256 of the API key. Generate: printf '%s' "$KEY" | sha256sum
+  # DEV ONLY keys, matching the values in TEST.md: dev-tokenize-key-0000000000, dev-reveal-key-000000000000, dev-admin-key-00000000000000
+  clients:
+    - id: tokenizer
+      key-sha256: ${DEV_TOKENIZER_SHA:7dc64070c99877ff2edb6dbe1cd72f2fcca94335a6c2c31e015ded3a3a49c1d3}
+      roles: [TOKENIZE]
+    - id: revealer
+      key-sha256: ${DEV_REVEALER_SHA:8793906bcb3f02c83fc9585f77dda43e122fcc725d4db87a2bffb431399ebf95}
+      roles: [REVEAL]
+    - id: admin
+      key-sha256: ${DEV_ADMIN_SHA:c23d21d6d9cc7b15520fd28c315eff87d7218ac466b37502fda79815064c17dd}
+      roles: [ADMIN]
+  purposes:
+    LOAN_PROCESSING:
+      types: [MOBILE, ACCOUNT, NAME, EMAIL]
+      max-per-token: 20
+      window: 1h
+    SMS_NOTIFICATION:
+      types: [MOBILE]
+      clients: [revealer]
+      max-per-token: 5
+      window: 1h

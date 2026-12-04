@@ -1,0 +1,22 @@
+# Production: PostgreSQL, keys from OpenBao, nothing defaulted. Every ${...} must be supplied by the environment.
+spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 20
+      connection-timeout: 3000
+
+vault:
+  bank-code: ${BANK_CODE}
+  keys:
+    provider: openbao
+    allow-local: false
+    openbao:
+      address: ${OPENBAO_ADDR}
+      token: ${OPENBAO_TOKEN}
+      mount: secret
+      path: bank-vault/${BANK_CODE}
+      cache-ttl: 5m
+  # Define clients and purposes in a mounted config file, e.g. --spring.config.additional-location=file:/etc/vault/clients.yml

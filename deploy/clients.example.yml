@@ -1,0 +1,6 @@
+vault:
+  clients:
+    - { id: agent, key-sha256: "7dc64070c99877ff2edb6dbe1cd72f2fcca94335a6c2c31e015ded3a3a49c1d3", roles: [TOKENIZE, REVEAL] }
+    - { id: admin, key-sha256: "c23d21d6d9cc7b15520fd28c315eff87d7218ac466b37502fda79815064c17dd", roles: [ADMIN] }
+  purposes:
+    LOAN_PROCESSING: { types: [MOBILE, ACCOUNT, NAME, EMAIL], max-per-token: 20, window: 1h }
