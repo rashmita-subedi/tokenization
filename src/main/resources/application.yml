@@ -1,0 +1,31 @@
+# Broker (default). Environment variables are the same as the Node broker's.
+server:
+  port: ${PORT:8095}
+  address: ${HOST:127.0.0.1}
+  error:
+    whitelabel:
+      enabled: false
+
+spring:
+  application:
+    name: token-broker
+  main:
+    banner-mode: off
+  web:
+    resources:
+      add-mappings: false     # unknown paths become 404 in the ServerResponse envelope
+
+types:
+  file: ${TYPES_FILE:}
+
+broker:
+  banks-file: ${BANKS_FILE:config/banks.json}
+  db-file: ${DB_FILE:data/registry.db}
+  key-provider: ${KEY_PROVIDER:file}
+  key-file: ${KEY_FILE:data/oprf-key.wrapped.json}
+  master-key: ${MASTER_KEY:}
+  openbao:
+    addr: ${BAO_ADDR:}
+    token: ${BAO_TOKEN:}
+    mount: ${BAO_MOUNT:secret}
+    path: ${BAO_PATH:token-broker}
