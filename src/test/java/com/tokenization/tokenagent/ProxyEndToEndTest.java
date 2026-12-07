@@ -35,6 +35,7 @@ class ProxyEndToEndTest {
     static final HttpServer CENTRAL;
     static final AtomicReference<String> RECEIVED_BODY = new AtomicReference<>();
     static final AtomicReference<String> RECEIVED_AUTH = new AtomicReference<>();
+    static final AtomicReference<String> RECEIVED_QUERY = new AtomicReference<>();
     static final AtomicInteger CALLS = new AtomicInteger();
     static final Path TMP;
 
@@ -47,6 +48,7 @@ class ProxyEndToEndTest {
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 RECEIVED_BODY.set(body);
                 RECEIVED_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                RECEIVED_QUERY.set(exchange.getRequestURI().getRawQuery());
                 String uri = exchange.getRequestURI().getPath();
                 int status = 200;
                 String json = "{\"statusCode\":200,\"message\":\"ok\",\"data\":" + body + "}";
@@ -222,27 +224,122 @@ class ProxyEndToEndTest {
         assertThat(res.getBody()).doesNotContain("Jackson", "Exception");
     }
 
+    static final Map<String, String> TOKENIZER = Map.of("Authorization", "Bearer dev-agent-tokenize-key-000000000");
+    static final Map<String, String> REVEALER = Map.of("Authorization", "Bearer dev-agent-reveal-key-0000000000", "X-Actor", "sms-sender");
+    static final Map<String, String> ADMIN = Map.of("Authorization", "Bearer dev-agent-admin-key-00000000000");
+
     @Test
     void revealRequiresAllowedPurpose() throws Exception {
         String token = mapper.readTree(post("/agent/tokenize",
-                Map.of("type", "MOBILE", "value", "9800000001"), Map.of()).getBody()).get("token").asText();
+                Map.of("type", "MOBILE", "value", "9800000001"), TOKENIZER).getBody()).get("token").asText();
 
-        ResponseEntity<String> ok = post("/agent/reveal", Map.of("token", token, "purpose", "OTP"), Map.of("X-Actor", "sms-sender"));
+        ResponseEntity<String> ok = post("/agent/reveal", Map.of("token", token, "purpose", "OTP"), REVEALER);
         assertThat(mapper.readTree(ok.getBody()).get("value").asText()).isEqualTo("9800000001");
 
-        ResponseEntity<String> denied = post("/agent/reveal", Map.of("token", token, "purpose", "MARKETING"), Map.of());
+        ResponseEntity<String> denied = post("/agent/reveal", Map.of("token", token, "purpose", "MARKETING"), REVEALER);
         assertThat(denied.getStatusCode().value()).isEqualTo(403);
+    }
+
+    @Test
+    void agentApiNeedsAKeyWithTheRightRole() throws Exception {
+        Map<String, Object> body = Map.of("type", "MOBILE", "value", "9800000002");
+        ResponseEntity<String> anonymous = post("/agent/tokenize", body, Map.of());
+        assertThat(anonymous.getStatusCode().value()).isEqualTo(401);
+        assertV4Envelope(mapper.readTree(anonymous.getBody()), "UNAUTHORIZED", 401, "CLIENT_ERROR", 41, "Validation error");
+        assertThat(post("/agent/tokenize", body, Map.of("Authorization", "Bearer wrong-key-but-long-enough-000")).getStatusCode().value()).isEqualTo(401);
+
+        String token = mapper.readTree(post("/agent/tokenize", body, TOKENIZER).getBody()).get("token").asText();
+        // the client module may tokenize but not reveal, rotate keys or read values
+        assertThat(post("/agent/reveal", Map.of("token", token, "purpose", "OTP"), Map.of("Authorization", TOKENIZER.get("Authorization"), "X-Actor", "x"))
+                .getStatusCode().value()).isEqualTo(403);
+        assertThat(post("/agent/admin/rotate/MOBILE", Map.of(), TOKENIZER).getStatusCode().value()).isEqualTo(403);
+        assertThat(post("/agent/admin/rotate/MOBILE", Map.of(), REVEALER).getStatusCode().value()).isEqualTo(403);
+
+        // a reveal must say on whose behalf it is, and the answer must not be cached
+        ResponseEntity<String> noActor = post("/agent/reveal", Map.of("token", token, "purpose", "OTP"),
+                Map.of("Authorization", REVEALER.get("Authorization")));
+        assertThat(noActor.getStatusCode().value()).isEqualTo(400);
+        assertThat(noActor.getBody()).contains("X-Actor");
+        ResponseEntity<String> ok = post("/agent/reveal", Map.of("token", token, "purpose", "OTP"), REVEALER);
+        assertThat(ok.getHeaders().getCacheControl()).isEqualTo("no-store");
+
+        // invalid input is reported without echoing the value
+        ResponseEntity<String> bad = post("/agent/tokenize", Map.of("type", "MOBILE", "value", "12345"), TOKENIZER);
+        assertThat(bad.getStatusCode().value()).isEqualTo(400);
+        assertThat(bad.getBody()).doesNotContain("12345");
+        assertThat(post("/agent/tokenize", Map.of("type", "PASSPORT", "value", "x"), TOKENIZER).getStatusCode().value()).isEqualTo(400);
+        assertThat(post("/agent/reveal", Map.of("token", "9600000000", "purpose", "OTP"), REVEALER).getStatusCode().value()).isEqualTo(404);
+    }
+
+    @Test
+    void piInTheQueryStringIsTokenized_otherParametersUntouched() throws Exception {
+        String sameAsBody = mapper.readTree(post("/agent/tokenize", Map.of("type", "MOBILE", "value", "9845500001"), TOKENIZER)
+                .getBody()).get("token").asText();
+        ResponseEntity<String> res = http.getForEntity(java.net.URI.create(http.getRootUri() + "/v4/dashboard/detail?customerNumber=984%20550%200001&channel=APP%2BWEB&x"), String.class);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(RECEIVED_QUERY.get()).isEqualTo("customerNumber=" + sameAsBody + "&channel=APP%2BWEB&x")
+                .doesNotContain("9845500001", "984%20550");
+    }
+
+    @Test
+    void invalidOrMalformedQueryPiNeverReachesCentral() throws Exception {
+        assertThat(http.getForEntity(java.net.URI.create(http.getRootUri() + "/v4/dashboard/detail?customerNumber=12"), String.class).getStatusCode().value()).isEqualTo(400);
+        // sent raw: Java's URI class refuses to build a URI with a bad %-escape, but a client on the network can send one
+        java.net.URI root = java.net.URI.create(http.getRootUri());
+        try (java.net.Socket s = new java.net.Socket(root.getHost(), root.getPort())) {
+            s.getOutputStream().write(("GET /v4/dashboard/detail?customerNumber=%ZZ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            assertThat(new String(s.getInputStream().readAllBytes(), StandardCharsets.US_ASCII)).startsWith("HTTP/1.1 400");
+        }
+        assertThat(CALLS.get()).isZero();
+    }
+
+    @Test
+    void numbersAndArraysUnderPiNamesAreTokenizedToo() throws Exception {
+        String body = "{\"customerNumber\":9845500002,\"mobileNumber\":[\"9845500003\",9845500004],"
+                + "\"accountNumber\":{\"email\":\"n@example.com\"},\"bankCode\":\"NARBNPKA\"}";
+        ResponseEntity<String> res = post("/v4/customer/registration", body, Map.of());
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(RECEIVED_BODY.get()).doesNotContain("9845500002", "9845500003", "9845500004", "n@example.com");
+        JsonNode sent = mapper.readTree(RECEIVED_BODY.get());
+        assertThat(sent.get("customerNumber").isTextual()).isTrue();
+        assertThat(sent.get("mobileNumber").get(1).asText()).matches("^9[6-8][0-9]{8}$");
+        // a boolean is never a valid PI value
+        assertThat(post("/v4/customer/registration", "{\"customerNumber\":true}", Map.of()).getStatusCode().value()).isEqualTo(400);
+    }
+
+    @Test
+    void nonJsonBodiesAreRefused_becausePiInThemCouldNotBeTokenized() throws Exception {
+        HttpHeaders h = new HttpHeaders();
+        h.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+        ResponseEntity<String> form = http.postForEntity("/v4/customer/registration",
+                new HttpEntity<>("customerNumber=9845500005", h), String.class);
+        assertThat(form.getStatusCode().value()).isEqualTo(415);
+        java.net.http.HttpResponse<String> bad = java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest
+                .newBuilder(java.net.URI.create(http.getRootUri() + "/v4/customer/registration")).header("Content-Type", "not a media type")
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("x")).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertThat(bad.statusCode()).as("an unparsable Content-Type is a 415, not a 500").isEqualTo(415);
+        assertThat(CALLS.get()).isZero();
+    }
+
+    @Test
+    void oversizedBodiesAreRefusedBeforeReachingCentral() throws Exception {
+        ResponseEntity<String> res = post("/v4/customer/registration", "{\"x\":\"" + "a".repeat(1_100_000) + "\"}", Map.of());
+        assertThat(res.getStatusCode().value()).isEqualTo(413);
+        assertThat(CALLS.get()).isZero();
     }
 
     @Test
     void keyRotationKeepsOldTokensReadable() throws Exception {
         String token = mapper.readTree(post("/agent/tokenize",
-                Map.of("type", "ACCOUNT", "value", "ACC-778899"), Map.of()).getBody()).get("token").asText();
+                Map.of("type", "ACCOUNT", "value", "ACC-778899"), TOKENIZER).getBody()).get("token").asText();
 
-        JsonNode rotated = mapper.readTree(post("/agent/admin/rotate/ACCOUNT", Map.of(), Map.of()).getBody());
+        JsonNode rotated = mapper.readTree(post("/agent/admin/rotate/ACCOUNT", Map.of(), ADMIN).getBody());
         assertThat(rotated.get("currentVersion").asInt()).isGreaterThan(1);
 
-        ResponseEntity<String> ok = post("/agent/reveal", Map.of("token", token, "purpose", "SUPPORT_VIEW"), Map.of());
+        ResponseEntity<String> ok = post("/agent/reveal", Map.of("token", token, "purpose", "SUPPORT_VIEW"), REVEALER);
         assertThat(mapper.readTree(ok.getBody()).get("value").asText()).isEqualTo("ACC-778899");
     }
 }

@@ -1,5 +1,6 @@
 package com.tokenization.tokenagent.crypto;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import com.tokenization.tokenagent.token.PiType;
 import org.springframework.stereotype.Service;
 
@@ -13,6 +14,7 @@ import java.util.HexFormat;
 
 /** AES-256-GCM for the vault ciphertext, HMAC-SHA256 for the match index. */
 @Service
+@ConditionalOnProperty(name = "agent.vault.mode", havingValue = "embedded", matchIfMissing = true)
 public class CryptoService {
 
     public record Encrypted(byte[] iv, byte[] ciphertext, int keyVersion) {}

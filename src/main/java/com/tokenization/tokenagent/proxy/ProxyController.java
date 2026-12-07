@@ -7,6 +7,8 @@ import com.tokenization.tokenagent.config.AgentProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.tokenization.tokenagent.token.TokenErrors.UpstreamException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -20,6 +22,7 @@ import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.util.Collections;
 import java.util.List;
@@ -47,9 +50,12 @@ public class ProxyController {
     private final PayloadTransformer transformer;
     private final ObjectMapper mapper;
     private final AgentProperties props;
+    private final long maxBodyBytes;
 
     public ProxyController(RestClient centralRestClient, PayloadTransformer transformer,
-                           ObjectMapper mapper, AgentProperties props) {
+                           ObjectMapper mapper, AgentProperties props,
+                           @Value("${agent.max-body-bytes:1048576}") long maxBodyBytes) {
+        this.maxBodyBytes = maxBodyBytes;
         this.central = centralRestClient;
         this.transformer = transformer;
         this.mapper = mapper;
@@ -58,26 +64,47 @@ public class ProxyController {
 
     @RequestMapping("/v*/**")
     public ResponseEntity<byte[]> proxy(HttpServletRequest request) throws IOException {
-        byte[] body = request.getInputStream().readAllBytes();
-        String path = request.getRequestURI() + (request.getQueryString() == null ? "" : "?" + request.getQueryString());
+        if (request.getContentLengthLong() > maxBodyBytes) return tooLarge();
+        byte[] body = request.getInputStream().readNBytes((int) Math.min(maxBodyBytes + 1, Integer.MAX_VALUE));
+        if (body.length > maxBodyBytes) return tooLarge();
+        String bankHeader = request.getHeader("X-Bank-Code");
+
+        // PI in the query string is validated and tokenized like PI in the body.
+        PayloadTransformer.QueryResult query;
+        try {
+            query = transformer.validateAndTokenizeQuery(request.getQueryString(), bankHeader);
+        } catch (IllegalArgumentException e) {
+            return respond(HttpStatus.BAD_REQUEST, ServerResponses.clientError(HttpStatus.BAD_REQUEST, "Malformed query string"));
+        }
+        if (!query.errors().isEmpty()) return respond(HttpStatus.BAD_REQUEST, ServerResponses.validation(query.errors()));
+        String path = request.getRequestURI() + (query.query() == null ? "" : "?" + query.query());
+
+        boolean jsonBody = isJson(request.getContentType());
+        if (body.length > 0 && !jsonBody && !isNonJsonPath(request.getRequestURI())) {
+            // A form or text body could carry PI that the agent cannot find and tokenize: never forward it.
+            log.info("Rejected {} {}: Content-Type {} is not JSON", request.getMethod(), request.getRequestURI(), request.getContentType());
+            return respond(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                    ServerResponses.clientError(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json"));
+        }
 
         byte[] outbound = body;
-        if (isJson(request.getContentType()) && body.length > 0) {
-            JsonNode json;
+        if (jsonBody && body.length > 0) {
+            JsonNode tree;
             try {
-                json = mapper.readTree(body);
+                tree = mapper.readTree(body);
             } catch (JsonProcessingException e) {
                 // Unparsable body: reject here with the usual envelope; never forward it to central.
                 log.debug("Rejected malformed JSON on {}: {}", path, e.getOriginalMessage());
                 return respond(HttpStatus.BAD_REQUEST, ServerResponses.clientError(HttpStatus.BAD_REQUEST, "Malformed JSON request"));
             }
-            List<ServerResponses.FieldError> errors = transformer.validateAndTokenize(json, request.getHeader("X-Bank-Code"));
+            List<ServerResponses.FieldError> errors = transformer.validateAndTokenize(tree, bankHeader);
             if (!errors.isEmpty()) return respond(HttpStatus.BAD_REQUEST, ServerResponses.validation(errors));
-            outbound = mapper.writeValueAsBytes(json);
+            outbound = mapper.writeValueAsBytes(tree);
         }
 
+        // One absolute URI: the raw path and the (tokenized) query are not decoded or encoded a second time.
         ResponseEntity<byte[]> upstream = central.method(HttpMethod.valueOf(request.getMethod()))
-                .uri(path)
+                .uri(URI.create(props.central().baseUrl().replaceAll("/+$", "") + path))
                 .headers(h -> copyRequestHeaders(request, h))
                 .body(outbound)
                 .retrieve()
@@ -144,6 +171,15 @@ public class ProxyController {
                 ServerResponses.SERVER_ERROR, "Could not connect to external service at the moment.Please try in some time."));
     }
 
+    /** The bank vault or the token broker could not tokenize (or reveal): nothing was forwarded with real PI. */
+    @ExceptionHandler(UpstreamException.class)
+    public ResponseEntity<byte[]> upstreamUnavailable(UpstreamException e) throws IOException {
+        log.error("Tokenization service unavailable: {}", e.getMessage());
+        HttpStatus status = e.status() == 502 ? HttpStatus.BAD_GATEWAY : HttpStatus.SERVICE_UNAVAILABLE;
+        return respond(status, ServerResponses.serverError(status, ServerResponses.SERVER_ERROR,
+                "Could not connect to external service at the moment.Please try in some time."));
+    }
+
     /** Anything else that goes wrong in the agent: generic 500 in the v4 envelope, details only in the log. */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<byte[]> unexpected(Exception e) throws IOException {
@@ -165,8 +201,27 @@ public class ProxyController {
         }
     }
 
+    /** application/json and application/*+json. An unparsable Content-Type is simply "not JSON" (then 415), never a 500. */
     private static boolean isJson(String contentType) {
-        return contentType != null && MediaType.parseMediaType(contentType).isCompatibleWith(MediaType.APPLICATION_JSON);
+        if (contentType == null) return false;
+        try {
+            MediaType type = MediaType.parseMediaType(contentType);
+            return type.isCompatibleWith(MediaType.APPLICATION_JSON)
+                    || ("application".equals(type.getType()) && "json".equals(type.getSubtypeSuffix()));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /** Paths whose non-JSON bodies (file uploads) are forwarded unchanged: agent.non-json-paths, Ant patterns. */
+    private boolean isNonJsonPath(String uri) {
+        return props.nonJsonPaths().stream().anyMatch(p -> PATHS.match(p, uri));
+    }
+
+    private static final org.springframework.util.AntPathMatcher PATHS = new org.springframework.util.AntPathMatcher();
+
+    private ResponseEntity<byte[]> tooLarge() throws IOException {
+        return respond(HttpStatus.PAYLOAD_TOO_LARGE, ServerResponses.clientError(HttpStatus.PAYLOAD_TOO_LARGE, "Request body is too large"));
     }
 
     private ResponseEntity<byte[]> respond(HttpStatus status, Map<String, Object> body) throws IOException {

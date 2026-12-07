@@ -1,5 +1,6 @@
 package com.tokenization.tokenagent.vault;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import com.tokenization.tokenagent.token.PiType;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -14,6 +15,7 @@ import java.util.Optional;
 
 /** Bank vault: token -> ciphertext, HMAC match index, key version. Never leaves the bank. */
 @Repository
+@ConditionalOnProperty(name = "agent.vault.mode", havingValue = "embedded", matchIfMissing = true)
 public class VaultRepository {
 
     public record VaultEntry(String token, PiType type, String matchKey, byte[] iv, byte[] ciphertext, int keyVersion) {}
@@ -64,6 +66,18 @@ public class VaultRepository {
     public void updateCiphertext(String token, byte[] iv, byte[] ct, int version) {
         jdbc.update("UPDATE pi_vault SET iv = :iv, ciphertext = :ct, key_version = :v WHERE token = :t",
                 new MapSqlParameterSource().addValue("iv", iv).addValue("ct", ct).addValue("v", version).addValue("t", token));
+    }
+
+    /** Tokens of a type in token order after {@code after} (keyset paging for the backfill). */
+    public List<String> tokensAfter(PiType type, String after, int limit) {
+        return jdbc.queryForList("SELECT token FROM pi_vault WHERE pi_type = :t AND token > :a ORDER BY token FETCH FIRST " + limit + " ROWS ONLY",
+                new MapSqlParameterSource().addValue("t", type.name()).addValue("a", after == null ? "" : after), String.class);
+    }
+
+    /** Backfill: the row keeps its ciphertext (the embedded store does not bind it to the token). Returns rows changed. */
+    public int retoken(String token, String newToken) {
+        return jdbc.update("UPDATE pi_vault SET token = :n WHERE token = :t",
+                new MapSqlParameterSource().addValue("n", newToken).addValue("t", token));
     }
 
     public List<VaultEntry> findOlderThanVersion(PiType type, int version, int limit) {

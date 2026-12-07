@@ -4,7 +4,7 @@ import com.tokenization.tokenagent.config.AgentProperties;
 import com.tokenization.tokenagent.token.PiType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** DEV ONLY: keys in a local properties file, generated on first start. Use OpenBao in production. */
 @Component
-@ConditionalOnProperty(name = "agent.keys.provider", havingValue = "local", matchIfMissing = true)
+@ConditionalOnExpression("'${agent.vault.mode:embedded}' == 'embedded' and '${agent.keys.provider:local}' == 'local'")
 public class LocalKeyProvider extends MapKeyProvider {
 
     private static final Logger log = LoggerFactory.getLogger(LocalKeyProvider.class);
