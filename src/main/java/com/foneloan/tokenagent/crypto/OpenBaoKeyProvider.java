@@ -3,7 +3,7 @@ package com.foneloan.tokenagent.crypto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.foneloan.tokenagent.config.AgentProperties;
 import com.foneloan.tokenagent.token.PiType;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -18,7 +18,7 @@ import java.util.Map;
  *   bao kv put secret/tokenization-agent MOBILE.current=1 MOBILE.v1=$(openssl rand -base64 32) MOBILE.hmac=$(openssl rand -base64 32) ...
  */
 @Component
-@ConditionalOnProperty(name = "agent.keys.provider", havingValue = "openbao")
+@ConditionalOnExpression("'${agent.vault.mode:embedded}' == 'embedded' and '${agent.keys.provider:local}' == 'openbao'")
 public class OpenBaoKeyProvider extends MapKeyProvider {
 
     private final AgentProperties.OpenBao cfg;

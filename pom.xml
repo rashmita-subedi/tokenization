@@ -36,6 +36,22 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- Cross-bank matching: the broker's bank-side client (blinded OPRF exchange). Built by foneloan-token-broker-java
+             (mvnw install there first, or build everything from the Tokenization folder's pom.xml). -->
+        <dependency>
+            <groupId>com.foneloan</groupId>
+            <artifactId>token-broker</artifactId>
+            <version>0.1.0</version>
+            <classifier>client</classifier>
+            <exclusions>
+                <exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>1.80</version>
+        </dependency>
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
