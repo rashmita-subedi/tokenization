@@ -1,0 +1,82 @@
+# Development defaults: H2 in memory and a local key file. Production uses application-prod.yml.
+server:
+  port: ${PORT:8093}
+  # TLS and mTLS (required by the prod profile). With TLS_CLIENT_AUTH=need every caller (the agent) presents a certificate
+  # trusted by TLS_TRUSTSTORE, in addition to its API key.
+  ssl:
+    enabled: ${TLS_ENABLED:false}
+    key-store: ${TLS_KEYSTORE:}
+    key-store-password: ${TLS_KEYSTORE_PASSWORD:}
+    key-store-type: ${TLS_KEYSTORE_TYPE:PKCS12}
+    trust-store: ${TLS_TRUSTSTORE:}
+    trust-store-password: ${TLS_TRUSTSTORE_PASSWORD:}
+    trust-store-type: ${TLS_TRUSTSTORE_TYPE:}          # blank = the JVM default (PKCS12); a value here without TLS_TRUSTSTORE breaks start-up
+    client-auth: ${TLS_CLIENT_AUTH:none}
+    enabled-protocols: TLSv1.3,TLSv1.2
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+
+spring:
+  application:
+    name: bank-vault
+  datasource:
+    url: jdbc:h2:mem:vault;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  flyway:
+    enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+vault:
+  bank-code: DEV
+  keys:
+    provider: local
+    allow-local: true
+    local-file: ./data/dev-keys.properties
+  # key-sha256 = SHA-256 of the API key. Generate: printf '%s' "$KEY" | sha256sum
+  # DEV ONLY keys, matching the values in TEST.md: dev-tokenize-key-0000000000, dev-reveal-key-000000000000, dev-admin-key-00000000000000
+  clients:
+    - id: tokenizer
+      key-sha256: ${DEV_TOKENIZER_SHA:7dc64070c99877ff2edb6dbe1cd72f2fcca94335a6c2c31e015ded3a3a49c1d3}
+      roles: [TOKENIZE]
+    - id: revealer
+      key-sha256: ${DEV_REVEALER_SHA:8793906bcb3f02c83fc9585f77dda43e122fcc725d4db87a2bffb431399ebf95}
+      roles: [REVEAL]
+    - id: admin
+      key-sha256: ${DEV_ADMIN_SHA:c23d21d6d9cc7b15520fd28c315eff87d7218ac466b37502fda79815064c17dd}
+      roles: [ADMIN]
+    # The tokenization agent: stores values and reveals central's responses. DEV key: dev-agent-key-00000000000000000
+    - id: agent
+      key-sha256: ${DEV_AGENT_SHA:0f3d82e2867c742b246f5516aba1184ffb3cd75344382932e88edce6802bfa52}
+      roles: [TOKENIZE, REVEAL]
+  purposes:
+    LOAN_PROCESSING:
+      types: [MOBILE, ACCOUNT, NAME, EMAIL]
+      max-per-token: 20
+      window: 1h
+    SMS_NOTIFICATION:
+      types: [MOBILE]
+      clients: [revealer]
+      max-per-token: 5
+      window: 1h
+    # The tokenization agent reveals tokens found in central's responses before they go back to the bank's client module.
+    CLIENT_RESPONSE:
+      types: [MOBILE, ACCOUNT, NAME, EMAIL, TEXT]
+      clients: [agent]
+    # One-off migration of bank-local MOBILE tokens to the broker's global tokens (agent "backfill" command).
+    BACKFILL:
+      types: [MOBILE]
+      clients: [agent]
