@@ -85,6 +85,26 @@ public class VaultRepository {
                 new MapSqlParameterSource().addValue("t", token).addValue("at", utc(at)));
     }
 
+    /**
+     * Moves an active row to a new token (the cross-bank backfill). The ciphertext is bound to the token, so the caller
+     * passes the value re-encrypted under the new token. Returns rows changed (0 when the row is no longer active).
+     */
+    public int retoken(String oldToken, String newToken, byte[] iv, byte[] ct, int version) {
+        return jdbc.update("""
+                UPDATE pi_vault SET token = :new, iv = :iv, ciphertext = :ct, key_version = :v
+                WHERE token = :old AND status = 'ACTIVE'""",
+                new MapSqlParameterSource().addValue("new", newToken).addValue("iv", iv).addValue("ct", ct)
+                        .addValue("v", version).addValue("old", oldToken));
+    }
+
+    /** Active tokens of a type in token order, after {@code after} (exclusive; null = from the start). Keyset paging. */
+    public List<String> activeTokens(PiType type, String after, int limit) {
+        return jdbc.queryForList("""
+                SELECT token FROM pi_vault WHERE pi_type = :t AND status = 'ACTIVE' AND token > :after
+                ORDER BY token FETCH FIRST %d ROWS ONLY""".formatted(limit),
+                new MapSqlParameterSource().addValue("t", type.name()).addValue("after", after == null ? "" : after), String.class);
+    }
+
     public List<String> tokensToReencrypt(PiType type, int belowVersion, int limit) {
         return jdbc.queryForList("""
                 SELECT token FROM pi_vault WHERE pi_type = :t AND status = 'ACTIVE' AND key_version < :v

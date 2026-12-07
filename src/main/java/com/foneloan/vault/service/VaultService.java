@@ -222,6 +222,51 @@ public class VaultService {
         return out;
     }
 
+    // ------------------------------------------------------------------ re-token (cross-bank backfill)
+
+    public record RetokenResult(String token, String newToken, boolean changed) {}
+
+    /**
+     * Gives a stored value a new token, typically the broker's global token for a value that was stored under a
+     * bank-local token before cross-bank matching was switched on. Idempotent: repeating a move that already happened is
+     * a no-op. Refused when the new token already belongs to another row (409 TOKEN_IN_USE: move that row first).
+     */
+    public RetokenResult retoken(String token, String newToken, Caller caller) {
+        RetokenResult result = tx.execute(s -> {
+            Optional<Row> locked = repo.lockByToken(token);
+            Optional<Row> holder = repo.findByToken(newToken);
+            if (locked.isEmpty()) {
+                if (holder.isPresent() && holder.get().status() == Status.ACTIVE) return new RetokenResult(token, newToken, false);
+                throw new VaultException(HttpStatus.NOT_FOUND, "TOKEN_NOT_FOUND", "unknown token");
+            }
+            Row r = locked.get();
+            if (r.status() == Status.PURGED) {
+                throw new VaultException(HttpStatus.GONE, "TOKEN_ERASED", "the value for this token has been erased");
+            }
+            if (!r.type().isValidToken(newToken)) {
+                throw new VaultException(HttpStatus.BAD_REQUEST, "TOKEN_FORMAT", "newToken does not have the " + r.type() + " token format");
+            }
+            if (token.equals(newToken)) return new RetokenResult(token, newToken, false);
+            if (holder.isPresent()) {
+                throw new VaultException(HttpStatus.CONFLICT, "TOKEN_IN_USE", "newToken already belongs to another value");
+            }
+            String value = crypto.decrypt(r.type(), r.token(), r.iv(), r.ciphertext(), r.keyVersion());
+            Encrypted enc = crypto.encrypt(r.type(), newToken, value);
+            repo.retoken(token, newToken, enc.iv(), enc.ciphertext(), enc.keyVersion());
+            return new RetokenResult(token, newToken, true);
+        });
+        if (result.changed()) {
+            // The old token is kept in the hash-chained audit, so a lost mapping file can be rebuilt from audit_log.
+            audit.record(new Event("RETOKEN", null, newToken, null, caller.actor(), caller.clientId(), "OK", "from " + token));
+        }
+        return result;
+    }
+
+    /** Active tokens of one type, for walking the vault in pages. Tokens only, never values. */
+    public List<String> activeTokens(PiType type, String after, int limit) {
+        return repo.activeTokens(type, after, Math.min(Math.max(limit, 1), props.limits().reencryptBatch()));
+    }
+
     // ------------------------------------------------------------------ erasure and retention
 
     /** Erases one value: ciphertext and match key are removed, the token stays as an inert tombstone. */
