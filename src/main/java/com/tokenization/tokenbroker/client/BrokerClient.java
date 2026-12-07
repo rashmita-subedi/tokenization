@@ -8,6 +8,7 @@ import com.tokenization.tokenbroker.oprf.P256Oprf;
 import com.tokenization.tokenbroker.types.IdentifierType;
 import com.tokenization.tokenbroker.types.IdentifierTypes;
 
+import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -34,12 +35,28 @@ public class BrokerClient {
     private final HttpClient http;
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /** JVM default TLS (no client certificate). Use the SSLContext constructor for mTLS. */
     public BrokerClient(String brokerUrl, String apiKey, IdentifierTypes types) {
-        this(brokerUrl, apiKey, types,
-                HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build());
+        this(brokerUrl, apiKey, types, Tls.httpClient(null));
     }
 
+    /**
+     * With a TLS context, normally {@link Tls#mutual} so the broker sees this bank's certificate:
+     * {@code new BrokerClient("https://broker:8095", key, types, Tls.mutual(bankP12, pw, brokerCaPem, null))}.
+     */
+    public BrokerClient(String brokerUrl, String apiKey, IdentifierTypes types, SSLContext ssl) {
+        this(brokerUrl, apiKey, types, Tls.httpClient(ssl));
+    }
+
+    /**
+     * @throws IllegalArgumentException for a plain http:// URL to another machine: the API key and tokens would cross the
+     *         network unencrypted. http:// is accepted only for localhost (development and tests).
+     */
     public BrokerClient(String brokerUrl, String apiKey, IdentifierTypes types, HttpClient http) {
+        URI uri = URI.create(brokerUrl);
+        if (!"https".equalsIgnoreCase(uri.getScheme()) && !("http".equalsIgnoreCase(uri.getScheme()) && Tls.isLoopback(uri))) {
+            throw new IllegalArgumentException("Broker URL must be https:// (plain http:// is only allowed to localhost).");
+        }
         this.brokerUrl = brokerUrl.replaceAll("/+$", "");
         this.apiKey = apiKey;
         this.types = types;
@@ -83,6 +100,9 @@ public class BrokerClient {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(body)))
                     .build();
             res = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        } catch (javax.net.ssl.SSLHandshakeException e) {
+            // certificate not trusted on either side: a configuration fault, retrying will not help
+            throw new ApiException(502, "TLS handshake with the token broker failed.");
         } catch (IOException e) {
             throw new ApiException(503, "Token broker is unreachable.");
         } catch (InterruptedException e) {

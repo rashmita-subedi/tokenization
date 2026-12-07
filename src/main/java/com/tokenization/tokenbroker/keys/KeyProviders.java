@@ -14,10 +14,7 @@ public final class KeyProviders {
         String kind = p.keyProvider() == null || p.keyProvider().isBlank() ? "file" : p.keyProvider().toLowerCase(Locale.ROOT);
         return switch (kind) {
             case "file" -> new WrappedFileKeyProvider(Path.of(p.keyFile()), p.masterKey());
-            case "openbao" -> {
-                BrokerProperties.OpenBao b = p.openbao();
-                yield new OpenBaoKeyProvider(b.addr(), b.token(), b.mount(), b.path());
-            }
+            case "openbao" -> new OpenBaoKeyProvider(p.openbao());
             default -> throw new IllegalArgumentException("Unknown KEY_PROVIDER \"" + kind + "\" (use file or openbao).");
         };
     }

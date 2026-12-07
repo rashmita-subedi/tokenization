@@ -42,6 +42,41 @@ public class TokenRegistry {
                   action TEXT NOT NULL,
                   status INTEGER NOT NULL
                 )""");
+        // Extra table, ignored by the Node broker: lets the broker refuse to start with a different OPRF key.
+        jdbc.execute("CREATE TABLE IF NOT EXISTS broker_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    }
+
+    public static final String KEY_FINGERPRINT = "oprf_key_fingerprint";
+
+    /** Outcome of {@link #bindKeyFingerprint}. */
+    public enum KeyBinding { MATCHED, RECORDED_NEW, RECORDED_LEGACY }
+
+    /**
+     * Ties this registry to one OPRF key. The first start records the key's public fingerprint; every later start must
+     * present the same key, otherwise it fails: with another key every match token changes and every cross-bank link breaks.
+     */
+    public KeyBinding bindKeyFingerprint(String fingerprint) {
+        String stored = meta(KEY_FINGERPRINT);
+        if (stored == null) {
+            boolean legacy = size() > 0;
+            jdbc.update("INSERT INTO broker_meta (name, value) VALUES (?, ?)", KEY_FINGERPRINT, fingerprint);
+            return legacy ? KeyBinding.RECORDED_LEGACY : KeyBinding.RECORDED_NEW;
+        }
+        if (!stored.equals(fingerprint)) {
+            throw new IllegalStateException("The OPRF key does not match the key this registry was built with (registry key fingerprint "
+                    + abbreviate(stored) + ", loaded key " + abbreviate(fingerprint) + "). Refusing to start: with another key every match "
+                    + "token changes and every cross-bank link breaks. Restore the original key (KEY_FILE + MASTER_KEY or the OpenBao secret).");
+        }
+        return KeyBinding.MATCHED;
+    }
+
+    public String meta(String name) {
+        List<String> rows = jdbc.queryForList("SELECT value FROM broker_meta WHERE name = ?", String.class, name);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public static String abbreviate(String fingerprint) {
+        return fingerprint == null || fingerprint.length() < 16 ? String.valueOf(fingerprint) : fingerprint.substring(0, 16) + "...";
     }
 
     /**

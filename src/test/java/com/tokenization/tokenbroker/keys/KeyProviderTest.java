@@ -94,12 +94,12 @@ class KeyProviderTest {
 
     @Test
     void factoryChoosesByKeyProviderAndRejectsUnknownValues() {
-        var bao = new BrokerProperties.OpenBao("http://x", "t", "secret", "token-broker");
-        assertThat(KeyProviders.create(new BrokerProperties("b", "d", "file", "k.json", TestBroker.MASTER, bao)))
+        var bao = BrokerProperties.OpenBao.withToken("http://x", "t", "secret", "token-broker");
+        assertThat(KeyProviders.create(BrokerProperties.of("b", "d", "file", "k.json", TestBroker.MASTER, bao)))
                 .isInstanceOf(WrappedFileKeyProvider.class);
-        assertThat(KeyProviders.create(new BrokerProperties("b", "d", "openbao", "k.json", null, bao)))
+        assertThat(KeyProviders.create(BrokerProperties.of("b", "d", "openbao", "k.json", null, bao)))
                 .isInstanceOf(OpenBaoKeyProvider.class);
-        assertThatThrownBy(() -> KeyProviders.create(new BrokerProperties("b", "d", "kms", "k.json", null, bao)))
+        assertThatThrownBy(() -> KeyProviders.create(BrokerProperties.of("b", "d", "kms", "k.json", null, bao)))
                 .hasMessageContaining("Unknown KEY_PROVIDER");
     }
 }

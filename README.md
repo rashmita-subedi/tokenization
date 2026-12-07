@@ -44,7 +44,19 @@ client.globalToken("MOBILE", "9812345678");
 // GlobalToken[token=9663901280, created=true]   <- the same call from NIC returns the same token, created=false
 ```
 
-Commands: `broker` (default), `init-key [--print-openbao]`, `add-bank CODE [ratePerMinute] [dailyIssueCap]`. Spring options can be added after the command, e.g. `java -jar token-broker.jar broker --server.port=9000`.
+Commands: `broker` (default), `init-key [--print-openbao]`, `add-bank CODE [ratePerMinute] [dailyIssueCap] [--cert=FILE]`, `backup DIR`, `verify-backup DIR`. Spring options can be added after the command, e.g. `java -jar token-broker.jar broker --server.port=9000`.
+
+**Full explanation, run instructions and operations: [SERVICE_GUIDE.md](SERVICE_GUIDE.md). Step-by-step testing: [TESTING_GUIDE.md](TESTING_GUIDE.md).**
+
+## Production mode
+
+`BROKER_PRODUCTION=true` makes the broker refuse to start unless TLS is on with client certificates required (`TLS_ENABLED`, `TLS_KEYSTORE*`, `TLS_TRUSTSTORE*`, `TLS_CLIENT_AUTH=need`), the key comes from OpenBao over https (AppRole via `BAO_ROLE_ID` + `BAO_SECRET_ID_FILE`, or `BAO_TOKEN_FILE`; `BAO_CACERT` for a private CA), and every bank's client certificate is pinned (`add-bank CODE --cert=bank.pem`, stored as `certSha256`). In every mode:
+
+* plain HTTP is refused on a network interface (loopback only) unless `ALLOW_PLAIN_HTTP=true`;
+* the registry is bound to its OPRF key's public fingerprint, and the broker refuses to start with a different key;
+* `BrokerClient` refuses `http://` to anything but localhost; use `new BrokerClient(url, key, types, Tls.mutual(bank.p12, pw, brokerCa.pem, null))`.
+
+Step-by-step: SERVICE_GUIDE.md sections 11.11 (deployment) and 11.12 (backup and restore).
 
 ## API
 
@@ -95,7 +107,7 @@ A cloud KMS **cannot** evaluate this OPRF (it needs the full point `k·P`; KMS E
 
 Same as the Node broker, plus:
 
-* [ ] **mTLS per bank** (Spring: `server.ssl.client-auth=need` with a trust store of bank certificates, or a TLS terminator).
+* [x] **mTLS per bank**: built in (see Production mode).
 * [ ] **High availability.** For two replicas, replace the SQLite `DataSource` in `BrokerConfig` with PostgreSQL (`TokenRegistry` uses only portable SQL apart from `AUTOINCREMENT` in the audit table) and move `RateLimiter` to a shared store.
 * [ ] **Constant-time hash-to-curve.** `P256Oprf` uses `BigInteger` arithmetic, which is not constant time. That only matters on the bank side (it hashes the real value), where an attacker would need precise local timing. Review before production.
 * [ ] HSM/OpenBao in production, key-rotation and backup/restore drills, capacity alerting, legal sign-off (see the Node README).
