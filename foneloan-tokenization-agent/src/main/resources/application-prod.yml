@@ -1,0 +1,19 @@
+# Production profile (SPRING_PROFILES_ACTIVE=prod). The agent keeps no PI and no keys of its own: values live in
+# foneloan-bank-vault and cross-bank tokens come from the token broker. ProductionGuard refuses to start unless TLS with
+# client certificates, the vault, the broker and central are all configured over https, with real API keys.
+agent:
+  production: true
+  vault:
+    mode: remote
+  broker:
+    enabled: true
+
+spring:
+  # Not used in remote mode (audit goes to the AUDIT log and the vault's hash-chained audit); kept in memory so the
+  # agent writes no database file.
+  datasource:
+    url: jdbc:h2:mem:agent;DB_CLOSE_DELAY=-1
+
+logging:
+  level:
+    AUDIT: INFO

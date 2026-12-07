@@ -1,0 +1,139 @@
+server:
+  port: ${PORT:8091}
+  # TLS and mTLS for the bank's client module and internal callers. Production requires TLS_CLIENT_AUTH=need.
+  ssl:
+    enabled: ${TLS_ENABLED:false}
+    key-store: ${TLS_KEYSTORE:}
+    key-store-password: ${TLS_KEYSTORE_PASSWORD:}
+    key-store-type: ${TLS_KEYSTORE_TYPE:PKCS12}
+    trust-store: ${TLS_TRUSTSTORE:}
+    trust-store-password: ${TLS_TRUSTSTORE_PASSWORD:}
+    trust-store-type: ${TLS_TRUSTSTORE_TYPE:}          # blank = the JVM default (PKCS12); a value here without TLS_TRUSTSTORE breaks start-up
+    client-auth: ${TLS_CLIENT_AUTH:none}
+    enabled-protocols: TLSv1.3,TLSv1.2
+  error:
+    include-message: never
+    include-stacktrace: never
+
+spring:
+  application:
+    name: tokenization-agent
+  # Embedded vault (agent.vault.mode=embedded, development only). Production uses foneloan-bank-vault (mode remote).
+  datasource:
+    url: jdbc:h2:file:./data/bank-vault;AUTO_SERVER=TRUE
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+  # mTLS to central: define a bundle here and set agent.central.ssl-bundle: central
+  # ssl:
+  #   bundle:
+  #     jks:
+  #       central:
+  #         keystore:  { location: file:./certs/agent-client.p12, password: changeit, type: PKCS12 }
+  #         truststore: { location: file:./certs/central-ca.p12,  password: changeit, type: PKCS12 }
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+agent:
+  # true: refuse to start unless TLS, mTLS, the remote vault and the broker are configured (the prod profile sets it)
+  production: ${AGENT_PRODUCTION:false}
+  max-body-bytes: 1048576
+  # Paths whose NON-JSON bodies (file uploads) are forwarded unchanged, e.g. /v4/documents/**. Every other path
+  # refuses a non-JSON body with 415, because PI in it could not be found and tokenized. PI in query strings is
+  # tokenized on every path.
+  non-json-paths: []
+
+  central:
+    # Existing foneloan-customer-be (central module). Unchanged; reached only with tokens.
+    base-url: ${CENTRAL_URL:http://localhost:8081}
+    ssl-bundle: ${CENTRAL_SSL_BUNDLE:}
+    timeout: 30s
+
+  # JSON field name -> PI type. Matched case-insensitively at any depth of the request body.
+  pi-fields:
+    customerNumber: MOBILE
+    mobileNumber: MOBILE
+    accountNumber: ACCOUNT
+    bankCustomerAccountNumber: ACCOUNT
+    accountName: NAME
+    firstName: NAME
+    middleName: NAME
+    lastName: NAME
+    email: EMAIL
+    address: TEXT
+
+  validation:
+    # Same default as foneloan-customer-be RegexConstant.MOBILE_NUMBER
+    default-mobile-regex: "^9[6-8][0-9]{8}$"
+    mobile-regex-by-bank:
+      NARBNPKA: "^9[6-8][0-9]{8}$"
+    account-regex: "^[a-zA-Z0-9-]{1,30}$"
+    email-regex: "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+
+  reveal:
+    # Detokenize central responses before returning them to the bank's client module (on-prem only).
+    on-responses: true
+    # Purposes accepted by POST /agent/reveal (step 5 in the diagram).
+    allowed-purposes: [OTP, SMS, SUPPORT_VIEW, BANK_REPORT, CBS_POSTING]
+
+  keys:
+    # local   = dev key file (auto-generated on first run)
+    # openbao = read keys from OpenBao KV v2
+    provider: local
+    local-file: ./data/keys.properties
+    openbao:
+      address: http://127.0.0.1:8200
+      token: ${OPENBAO_TOKEN:}
+      mount: secret
+      path: tokenization-agent
+      cache-ttl: 5m
+
+  # Callers of /agent/** (Authorization: Bearer <key>). key-sha256 = SHA-256 of the key: printf '%s' "$KEY" | sha256sum
+  # DEVELOPMENT keys below (published in TESTING.md); production refuses them. Replace the whole list in production,
+  # e.g. --spring.config.additional-location=file:/etc/agent/clients.yml
+  clients:
+    - id: client-module            # dev key: dev-agent-tokenize-key-000000000
+      key-sha256: ef475a19253b4782011e7c5a1282d37fb6d8911ead707b27167330447502298c
+      roles: [TOKENIZE]
+    - id: sms-sender               # dev key: dev-agent-reveal-key-0000000000
+      key-sha256: 776e56eabde3c45c11750bd31024c298579c19a6c521d1ecd931da9732abf926
+      roles: [REVEAL]
+    - id: operator                 # dev key: dev-agent-admin-key-00000000000
+      key-sha256: c7bc784139964b491f1d2f2c01f4baff3c52b1ed55bf728088a6977f04420376
+      roles: [ADMIN]
+
+  # Where real values are stored.
+  #   embedded = the agent's own H2 database and agent.keys (development only)
+  #   remote   = foneloan-bank-vault (required in production)
+  vault:
+    mode: ${VAULT_MODE:embedded}
+    url: ${VAULT_URL:}
+    api-key: ${VAULT_API_KEY:}                 # vault client with roles TOKENIZE and REVEAL
+    admin-api-key: ${VAULT_ADMIN_API_KEY:}     # vault ADMIN key, only for the backfill command
+    response-purpose: CLIENT_RESPONSE          # must exist in the vault's purposes, for this client
+    backfill-purpose: BACKFILL
+    timeout: 10s
+    tls:
+      key-store: ${VAULT_TLS_KEYSTORE:}        # this agent's client certificate (PKCS#12) for the vault's mTLS
+      key-store-password: ${VAULT_TLS_KEYSTORE_PASSWORD:}
+      trust-store: ${VAULT_TLS_TRUSTSTORE:}    # the vault's CA (PEM or PKCS#12); blank = JVM default CAs
+      trust-store-password: ${VAULT_TLS_TRUSTSTORE_PASSWORD:}
+
+  # Cross-bank matching through the token broker. New values of these types get the broker's global token.
+  broker:
+    enabled: ${BROKER_ENABLED:false}
+    url: ${BROKER_URL:}
+    api-key: ${BROKER_API_KEY:}                # printed by the broker's add-bank command
+    types: [MOBILE]
+    types-file: ${BROKER_TYPES_FILE:}          # blank = the broker's bundled config/types.json
+    tls:
+      key-store: ${BROKER_TLS_KEYSTORE:}       # this bank's certificate, pinned at the broker (add-bank --cert)
+      key-store-password: ${BROKER_TLS_KEYSTORE_PASSWORD:}
+      trust-store: ${BROKER_TLS_TRUSTSTORE:}   # the broker's CA (PEM or PKCS#12)
+      trust-store-password: ${BROKER_TLS_TRUSTSTORE_PASSWORD:}
