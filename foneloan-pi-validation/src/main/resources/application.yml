@@ -1,0 +1,88 @@
+server:
+  port: ${PORT:8093}
+  # TLS (required in production). TLS_CLIENT_AUTH=need additionally requires callers to present a trusted certificate.
+  ssl:
+    enabled: ${TLS_ENABLED:false}
+    key-store: ${TLS_KEYSTORE:}
+    key-store-password: ${TLS_KEYSTORE_PASSWORD:}
+    key-store-type: ${TLS_KEYSTORE_TYPE:PKCS12}
+    trust-store: ${TLS_TRUSTSTORE:}
+    trust-store-password: ${TLS_TRUSTSTORE_PASSWORD:}
+    trust-store-type: ${TLS_TRUSTSTORE_TYPE:}          # blank = the JVM default (PKCS12); a value here without TLS_TRUSTSTORE breaks start-up
+    client-auth: ${TLS_CLIENT_AUTH:none}
+    enabled-protocols: TLSv1.3,TLSv1.2
+  # On deploy/restart, finish in-flight requests (already sent to central) before stopping.
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
+
+spring:
+  application:
+    name: pi-validation
+  lifecycle:
+    timeout-per-shutdown-phase: 35s   # longer than central.read-timeout
+
+# Load balancer / Kubernetes probes: GET /actuator/health, /actuator/health/liveness, /actuator/health/readiness.
+# Nothing else from actuator is exposed.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+
+# Where this proxy sits. It forwards REAL PI unchanged, so where PI is tokenized it must sit in front of the bank's
+# tokenization agent (UPSTREAM=AGENT, CENTRAL_BASE_URL = the agent), never in front of central.
+deployment:
+  production: ${PI_VALIDATION_PRODUCTION:false}   # true: refuse to start with an unsafe configuration
+  upstream: ${UPSTREAM:UNSET}                       # AGENT | CENTRAL
+  allow-real-pi-to-central: ${ALLOW_REAL_PI_TO_CENTRAL:false}
+
+# Valid requests on /v*/** are forwarded here unchanged. Set CENTRAL_BASE_URL in each environment.
+central:
+  base-url: ${CENTRAL_BASE_URL:http://localhost:8081}
+  ssl-bundle: ${CENTRAL_SSL_BUNDLE:}
+  connect-timeout: 5s    # central down → 503 quickly
+  read-timeout: 30s      # central slow → 504 (central MAY still complete the request)
+
+validation:
+  # JSON field / query parameter name -> PI type. Matched case-insensitively at any depth of the body.
+  # A field that is not listed here is NOT validated.
+  pi-fields:
+    customerNumber: MOBILE
+    mobileNumber: MOBILE
+    accountNumber: ACCOUNT
+    bankCustomerAccountNumber: ACCOUNT
+    accountName: NAME
+    firstName: NAME
+    middleName: NAME
+    lastName: NAME
+    email: EMAIL
+    address: TEXT
+
+  # Same default as foneloan-customer-be RegexConstant.MOBILE_NUMBER
+  default-mobile-regex: "^9[6-8][0-9]{8}$"
+  # Per-bank override, looked up (case-insensitively) by the X-Bank-Code header or the request's "bankCode".
+  mobile-regex-by-bank:
+    NARBNPKA: "^9[6-8][0-9]{8}$"
+  account-regex: "^[a-zA-Z0-9-]{1,30}$"
+  email-regex: "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
+
+  # false = field errors carry only "field" and "message", so no real PI is echoed back in a response.
+  # true  = also "rejectedValue", exactly like foneloan-common's ApiValidationError.
+  echo-rejected-value: false
+
+  # Bigger bodies get 413 and are never forwarded.
+  max-body-size: 1MB
+
+  # POST /validate (check without forwarding). For test/support environments only.
+  validate-endpoint-enabled: false
+
+  # Paths whose NON-JSON bodies (file uploads, forms) are forwarded without body validation, e.g. /v4/documents/**.
+  # Every other path refuses a non-JSON body with 415. Query-string PI is validated on every path.
+  non-json-paths: []
