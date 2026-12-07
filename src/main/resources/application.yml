@@ -1,5 +1,16 @@
 server:
-  port: ${PORT:8092}
+  port: ${PORT:8093}
+  # TLS (required in production). TLS_CLIENT_AUTH=need additionally requires callers to present a trusted certificate.
+  ssl:
+    enabled: ${TLS_ENABLED:false}
+    key-store: ${TLS_KEYSTORE:}
+    key-store-password: ${TLS_KEYSTORE_PASSWORD:}
+    key-store-type: ${TLS_KEYSTORE_TYPE:PKCS12}
+    trust-store: ${TLS_TRUSTSTORE:}
+    trust-store-password: ${TLS_TRUSTSTORE_PASSWORD:}
+    trust-store-type: ${TLS_TRUSTSTORE_TYPE:}          # blank = the JVM default (PKCS12); a value here without TLS_TRUSTSTORE breaks start-up
+    client-auth: ${TLS_CLIENT_AUTH:none}
+    enabled-protocols: TLSv1.3,TLSv1.2
   # On deploy/restart, finish in-flight requests (already sent to central) before stopping.
   shutdown: graceful
   error:
@@ -24,6 +35,13 @@ management:
       probes:
         enabled: true
       show-details: never
+
+# Where this proxy sits. It forwards REAL PI unchanged, so where PI is tokenized it must sit in front of the bank's
+# tokenization agent (UPSTREAM=AGENT, CENTRAL_BASE_URL = the agent), never in front of central.
+deployment:
+  production: ${PI_VALIDATION_PRODUCTION:false}   # true: refuse to start with an unsafe configuration
+  upstream: ${UPSTREAM:UNSET}                       # AGENT | CENTRAL
+  allow-real-pi-to-central: ${ALLOW_REAL_PI_TO_CENTRAL:false}
 
 # Valid requests on /v*/** are forwarded here unchanged. Set CENTRAL_BASE_URL in each environment.
 central:
