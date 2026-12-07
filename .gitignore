@@ -1,0 +1,27 @@
+# Build output
+target/
+*.class
+
+# IDE
+.idea/
+.qodo/
+*.iml
+
+# Local data, keys and secrets
+data/
+e2e/work/
+.env
+*.env
+*.p12
+*.pfx
+*.jks
+*.pem
+*.key
+certs/
+backups/
+config/banks.json
+keys.properties
+
+# Logs
+*.log
+logs/

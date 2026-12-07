@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Builds every service of the PI tokenization system in dependency order (the agent uses the broker's client jar):
+
+    foneloan-token-broker-java/mvnw -f pom.xml package        (Windows: foneloan-token-broker-java\mvnw.cmd -f pom.xml package)
+
+  Each service also still builds on its own; build the broker first (mvnw install) when building the agent alone.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.foneloan</groupId>
+    <artifactId>pi-tokenization</artifactId>
+    <version>0.1.0</version>
+    <packaging>pom</packaging>
+    <name>FoneLoan PI tokenization (all services)</name>
+
+    <modules>
+        <module>foneloan-token-broker-java</module>
+        <module>foneloan-bank-vault</module>
+        <module>foneloan-tokenization-agent</module>
+        <module>foneloan-pi-validation</module>
+    </modules>
+</project>
