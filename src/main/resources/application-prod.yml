@@ -15,7 +15,9 @@ vault:
     allow-local: false
     openbao:
       address: ${OPENBAO_ADDR}
-      token: ${OPENBAO_TOKEN}
+      token: ${OPENBAO_TOKEN:}
+      token-file: ${OPENBAO_TOKEN_FILE:}     # alternative to OPENBAO_TOKEN: a file the platform keeps renewed
+      ca-cert: ${OPENBAO_CACERT:}            # PEM of the CA that signed OpenBao's certificate
       mount: secret
       path: bank-vault/${BANK_CODE}
       cache-ttl: 5m

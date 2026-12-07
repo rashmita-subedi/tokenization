@@ -82,7 +82,42 @@ class OpenBaoKeyProviderTest {
 
     private OpenBaoKeyProvider provider() {
         return new OpenBaoKeyProvider(new OpenBao("http://127.0.0.1:" + server.getAddress().getPort(), "tok-123", "secret", "bank-vault",
-                Duration.ofMinutes(5), Duration.ofSeconds(2)));
+                Duration.ofMinutes(5), Duration.ofSeconds(2), null, null));
+    }
+
+    /** Regression: with two constructors and none marked, Spring could not create the provider, so prod never started. */
+    @Test
+    void springCanCreateTheProvider() {
+        OpenBao bao = new OpenBao("http://127.0.0.1:" + server.getAddress().getPort(), "tok-123", "secret", "bank-vault",
+                Duration.ofMinutes(5), Duration.ofSeconds(2), null, null);
+        com.tokenization.vault.config.VaultProperties props = new com.tokenization.vault.config.VaultProperties("SCB",
+                new com.tokenization.vault.config.VaultProperties.Keys("openbao", false, null, bao), java.util.List.of(), java.util.Map.of(), null);
+        new org.springframework.boot.test.context.runner.ApplicationContextRunner().withPropertyValues("vault.keys.provider=openbao")
+                .withBean(com.tokenization.vault.config.VaultProperties.class, () -> props)
+                .withBean(OpenBaoKeyProvider.class)
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    ctx.getBean(OpenBaoKeyProvider.class).verify();
+                });
+    }
+
+    @Test
+    void initKeysCreatesEveryTypeOnceAndNeverOverwrites(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path tokenFile = dir.resolve("token");
+        java.nio.file.Files.writeString(tokenFile, "tok-from-file\n");
+        OpenBao cfg = new OpenBao("http://127.0.0.1:" + server.getAddress().getPort(), null, "secret", "bank-vault",
+                Duration.ofMinutes(5), Duration.ofSeconds(2), tokenFile.toString(), null);
+
+        assertThat(OpenBaoKeyProvider.initialize(cfg)).as("the secret already exists").isFalse();
+
+        version.set(0);                       // no secret yet
+        data = "{}";
+        assertThat(OpenBaoKeyProvider.initialize(cfg)).isTrue();
+        assertThat(tokenSeen).isEqualTo("tok-from-file");
+        OpenBaoKeyProvider p = new OpenBaoKeyProvider(cfg);
+        p.verify();                           // every type has a current key and an HMAC key
+        assertThat(p.currentVersion(PiType.MOBILE)).isEqualTo(1);
+        assertThat(OpenBaoKeyProvider.initialize(cfg)).as("second run").isFalse();
     }
 
     @Test

@@ -22,9 +22,14 @@ public record VaultProperties(String bankCode,
     /** provider: "openbao" (production) or "local" (dev, and only when allowLocal=true). */
     public record Keys(String provider, @DefaultValue("false") boolean allowLocal, String localFile, OpenBao openbao) {}
 
+    /**
+     * @param token     an OpenBao token; or leave it blank and give tokenFile (a file the platform keeps renewed)
+     * @param caCert    PEM file of the CA that signed OpenBao's certificate (blank = the JVM's default CAs)
+     */
     public record OpenBao(String address, String token, @DefaultValue("secret") String mount,
                           @DefaultValue("bank-vault") String path,
-                          @DefaultValue("5m") Duration cacheTtl, @DefaultValue("5s") Duration timeout) {}
+                          @DefaultValue("5m") Duration cacheTtl, @DefaultValue("5s") Duration timeout,
+                          String tokenFile, String caCert) {}
 
     /** A calling service. Authenticates with a bearer key; only the key's SHA-256 is configured here. */
     public record Client(String id, String keySha256, Set<Role> roles) {}

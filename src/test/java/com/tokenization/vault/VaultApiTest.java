@@ -257,6 +257,67 @@ class VaultApiTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE token = ? AND action = 'REVEAL' AND actor = 'officer-7'", Integer.class, token)).isEqualTo(1);
     }
 
+    private static String unusedMobileToken() {
+        return "97" + String.format("%08d", Math.abs(UUID.randomUUID().getLeastSignificantBits()) % 100_000_000);
+    }
+
+    private MvcResult retoken(String token, String newToken, String auth) throws Exception {
+        return call(post("/v1/admin/retoken"), auth, "{\"token\":\"" + token + "\",\"newToken\":\"" + newToken + "\"}", "backfill-run-1");
+    }
+
+    @Test
+    void retokenMovesTheValueToTheNewTokenOnce() throws Exception {
+        String mobile = uniqueMobile();
+        String old = store("MOBILE", mobile);
+        String global = unusedMobileToken();
+
+        assertThat(retoken(old, global, TOKENIZER).getResponse().getStatus()).as("needs ADMIN").isEqualTo(403);
+        MvcResult moved = retoken(old, global, ADMIN);
+        assertThat(moved.getResponse().getStatus()).isEqualTo(200);
+        assertThat(body(moved).get("changed").asBoolean()).isTrue();
+
+        assertThat(body(reveal(global, "LOAN_PROCESSING", REVEALER, "u")).get("value").asText()).isEqualTo(mobile);
+        assertThat(reveal(old, "LOAN_PROCESSING", REVEALER, "u").getResponse().getStatus()).isEqualTo(404);
+        assertThat(body(call(post("/v1/lookup"), TOKENIZER, "{\"type\":\"MOBILE\",\"value\":\"" + mobile + "\"}", null))
+                .get("token").asText()).isEqualTo(global);
+        assertThat(store("MOBILE", mobile)).as("storing the value again gives the new token").isEqualTo(global);
+
+        // repeating the same move is a no-op, so an interrupted backfill can simply be run again
+        MvcResult again = retoken(old, global, ADMIN);
+        assertThat(again.getResponse().getStatus()).isEqualTo(200);
+        assertThat(body(again).get("changed").asBoolean()).isFalse();
+
+        // the old token is kept in the audit chain, so the old -> new mapping can be rebuilt
+        assertThat(jdbc.queryForObject("SELECT detail FROM audit_log WHERE action = 'RETOKEN' AND token = ?", String.class, global))
+                .isEqualTo("from " + old);
+    }
+
+    @Test
+    void retokenRefusesATokenHeldByAnotherValueAndBadShapes() throws Exception {
+        String a = store("MOBILE", uniqueMobile());
+        String b = store("MOBILE", uniqueMobile());
+        assertThat(body(retoken(a, b, ADMIN)).get("reason").asText()).isEqualTo("TOKEN_IN_USE");
+        assertThat(retoken(a, "TKABCDEFGHIJKLMN", ADMIN).getResponse().getStatus()).isEqualTo(400);
+        assertThat(retoken("9600000000", unusedMobileToken(), ADMIN).getResponse().getStatus()).isEqualTo(404);
+    }
+
+    @Test
+    void listsActiveTokensInPagesWithoutValues() throws Exception {
+        String mobile = uniqueMobile();
+        String token = store("MOBILE", mobile);
+        assertThat(call(get("/v1/admin/tokens/MOBILE"), TOKENIZER, null, null).getResponse().getStatus()).isEqualTo(403);
+
+        List<String> all = new ArrayList<>();
+        String after = null;
+        do {
+            JsonNode page = body(call(get("/v1/admin/tokens/MOBILE?limit=2" + (after == null ? "" : "&after=" + after)), ADMIN, null, null));
+            page.get("tokens").forEach(t -> all.add(t.asText()));
+            after = page.path("next").isTextual() ? page.get("next").asText() : null;
+        } while (after != null);
+        assertThat(all).contains(token).doesNotHaveDuplicates().isSorted();
+        assertThat(String.join(",", all)).doesNotContain(mobile);
+    }
+
     @Test
     void healthIsOpenAndUp() throws Exception {
         MvcResult r = mvc.perform(get("/actuator/health")).andReturn();

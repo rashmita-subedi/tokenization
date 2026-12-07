@@ -1,6 +1,18 @@
 # Development defaults: H2 in memory and a local key file. Production uses application-prod.yml.
 server:
-  port: 8093
+  port: ${PORT:8093}
+  # TLS and mTLS (required by the prod profile). With TLS_CLIENT_AUTH=need every caller (the agent) presents a certificate
+  # trusted by TLS_TRUSTSTORE, in addition to its API key.
+  ssl:
+    enabled: ${TLS_ENABLED:false}
+    key-store: ${TLS_KEYSTORE:}
+    key-store-password: ${TLS_KEYSTORE_PASSWORD:}
+    key-store-type: ${TLS_KEYSTORE_TYPE:PKCS12}
+    trust-store: ${TLS_TRUSTSTORE:}
+    trust-store-password: ${TLS_TRUSTSTORE_PASSWORD:}
+    trust-store-type: ${TLS_TRUSTSTORE_TYPE:}          # blank = the JVM default (PKCS12); a value here without TLS_TRUSTSTORE breaks start-up
+    client-auth: ${TLS_CLIENT_AUTH:none}
+    enabled-protocols: TLSv1.3,TLSv1.2
   error:
     include-message: never
     include-stacktrace: never
@@ -46,6 +58,10 @@ vault:
     - id: admin
       key-sha256: ${DEV_ADMIN_SHA:c23d21d6d9cc7b15520fd28c315eff87d7218ac466b37502fda79815064c17dd}
       roles: [ADMIN]
+    # The tokenization agent: stores values and reveals central's responses. DEV key: dev-agent-key-00000000000000000
+    - id: agent
+      key-sha256: ${DEV_AGENT_SHA:0f3d82e2867c742b246f5516aba1184ffb3cd75344382932e88edce6802bfa52}
+      roles: [TOKENIZE, REVEAL]
   purposes:
     LOAN_PROCESSING:
       types: [MOBILE, ACCOUNT, NAME, EMAIL]
@@ -56,3 +72,11 @@ vault:
       clients: [revealer]
       max-per-token: 5
       window: 1h
+    # The tokenization agent reveals tokens found in central's responses before they go back to the bank's client module.
+    CLIENT_RESPONSE:
+      types: [MOBILE, ACCOUNT, NAME, EMAIL, TEXT]
+      clients: [agent]
+    # One-off migration of bank-local MOBILE tokens to the broker's global tokens (agent "backfill" command).
+    BACKFILL:
+      types: [MOBILE]
+      clients: [agent]

@@ -10,17 +10,26 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.http.HttpClient;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Keys from an OpenBao (or HashiCorp Vault) KV v2 secret at {mount}/data/{path}. Seed once, for example:
- * <pre>
- *   bao kv put secret/bank-vault MOBILE.current=1 MOBILE.v1=$(openssl rand -base64 32) MOBILE.hmac=$(openssl rand -base64 32) ... (all five types)
- * </pre>
+ * Keys from an OpenBao (or HashiCorp Vault) KV v2 secret at {mount}/data/{path}. Create them once with
+ * {@code java -jar bank-vault.jar init-keys} (see {@link #initialize}); it refuses to overwrite an existing secret.
  * Rotation uses check-and-set on the secret's version, so two operators (or two vault instances) rotating at the same
  * time cannot overwrite each other and silently lose a key version.
  */
@@ -37,19 +46,85 @@ public class OpenBaoKeyProvider extends MapKeyProvider {
     private volatile Map<String, String> cache = Map.of();
     private volatile Instant expiresAt = Instant.EPOCH;
 
+    /** The constructor Spring uses (the class has two, so it must be marked). */
+    @org.springframework.beans.factory.annotation.Autowired
     public OpenBaoKeyProvider(VaultProperties props) {
         this(props.keys().openbao());
     }
 
     public OpenBaoKeyProvider(VaultProperties.OpenBao cfg) {
-        if (cfg == null || cfg.address() == null || cfg.token() == null || cfg.token().isBlank()) {
-            throw new IllegalStateException("vault.keys.openbao.address and .token are required for provider=openbao");
-        }
         this.cfg = cfg;
+        this.client = client(cfg);
+    }
+
+    /** REST client for the KV secret: token (or token file) and, when given, trust only the configured OpenBao CA. */
+    static RestClient client(VaultProperties.OpenBao cfg) {
+        if (cfg == null || cfg.address() == null || cfg.address().isBlank()) {
+            throw new IllegalStateException("vault.keys.openbao.address is required for provider=openbao");
+        }
+        String token = cfg.token();
+        if ((token == null || token.isBlank()) && cfg.tokenFile() != null && !cfg.tokenFile().isBlank()) {
+            try {
+                token = Files.readString(Path.of(cfg.tokenFile())).trim();
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot read vault.keys.openbao.token-file: " + e.getMessage());
+            }
+        }
+        if (token == null || token.isBlank()) {
+            throw new IllegalStateException("vault.keys.openbao.token or .token-file is required for provider=openbao");
+        }
         Duration timeout = cfg.timeout() == null ? Duration.ofSeconds(5) : cfg.timeout();
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(timeout).build());
+        HttpClient.Builder http = HttpClient.newBuilder().connectTimeout(timeout);
+        if (cfg.caCert() != null && !cfg.caCert().isBlank()) http.sslContext(trusting(Path.of(cfg.caCert())));
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http.build());
         factory.setReadTimeout(timeout);
-        this.client = RestClient.builder().baseUrl(cfg.address()).requestFactory(factory).defaultHeader("X-Vault-Token", cfg.token()).build();
+        return RestClient.builder().baseUrl(cfg.address()).requestFactory(factory).defaultHeader("X-Vault-Token", token).build();
+    }
+
+    /** A TLS context that trusts exactly the certificates in a PEM file. */
+    static SSLContext trusting(Path pem) {
+        try (InputStream in = Files.newInputStream(pem)) {
+            KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+            ks.load(null, null);
+            int i = 0;
+            for (Certificate c : CertificateFactory.getInstance("X.509").generateCertificates(in)) ks.setCertificateEntry("ca" + i++, c);
+            if (i == 0) throw new IllegalStateException("No certificate in vault.keys.openbao.ca-cert " + pem);
+            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init(ks);
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, tmf.getTrustManagers(), null);
+            return ctx;
+        } catch (IOException | GeneralSecurityException e) {
+            throw new IllegalStateException("Cannot read vault.keys.openbao.ca-cert " + pem + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Creates the first key version of every PI type, only if the secret does not exist yet (check-and-set 0), so it can
+     * never overwrite live keys. The material is generated here and sent straight to OpenBao; it is never printed.
+     *
+     * @return false when the secret already exists (nothing was changed)
+     */
+    public static boolean initialize(VaultProperties.OpenBao cfg) {
+        Map<String, String> data = new HashMap<>();
+        for (PiType type : PiType.values()) {
+            data.put(type + ".current", "1");
+            data.put(type + ".v1", newKey());
+            data.put(type + ".hmac", newKey());
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("options", Map.of("cas", 0));           // 0 = only if the secret does not exist
+        body.put("data", data);
+        try {
+            client(cfg).post().uri("/v1/{mount}/data/{path}", cfg.mount(), cfg.path())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve().toBodilessEntity();
+            return true;
+        } catch (RestClientResponseException e) {
+            if (isCasConflict(e)) return false;
+            throw e;
+        }
     }
 
     @Override

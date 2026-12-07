@@ -90,6 +90,44 @@ public class AdminController {
         return audit.verify();
     }
 
+    public record RetokenRequest(String token, String newToken) {}
+
+    /**
+     * Cross-bank backfill: moves a stored value from its bank-local token to the broker's global token.
+     * 200 {changed:true} when moved, {changed:false} when it already had that token; 409 TOKEN_IN_USE when another value
+     * holds newToken. Central must apply the same old → new change (the agent's backfill command writes the mapping file).
+     */
+    @PostMapping("/retoken")
+    public Map<String, Object> retoken(HttpServletRequest http, @RequestBody RetokenRequest body) {
+        Client client = requests.require(http, Role.ADMIN);
+        List<FieldError> errors = Requests.none();
+        requests.token("token", body.token(), errors);
+        requests.token("newToken", body.newToken(), errors);
+        Requests.failIfAny(errors);
+        VaultService.RetokenResult r = vault.retoken(body.token(), body.newToken(), requests.caller(http, client, false));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("token", r.token());
+        out.put("newToken", r.newToken());
+        out.put("changed", r.changed());
+        return out;
+    }
+
+    /** Active tokens of a type in token order (no values), paged with ?after=lastToken. For the backfill. */
+    @GetMapping("/tokens/{type}")
+    public Map<String, Object> tokens(HttpServletRequest http, @PathVariable String type,
+                                      @org.springframework.web.bind.annotation.RequestParam(required = false) String after,
+                                      @org.springframework.web.bind.annotation.RequestParam(defaultValue = "500") int limit) {
+        requests.require(http, Role.ADMIN);
+        List<FieldError> errors = Requests.none();
+        if (after != null) requests.token("after", after, errors);
+        Requests.failIfAny(errors);
+        List<String> tokens = vault.activeTokens(pathType(type), after, limit);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("tokens", tokens);
+        out.put("next", tokens.isEmpty() ? null : tokens.get(tokens.size() - 1));
+        return out;
+    }
+
     private static PiType pathType(String raw) {
         try {
             return PiType.valueOf(raw.toUpperCase());
