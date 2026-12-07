@@ -1,0 +1,50 @@
+# Broker (default). Environment variables are the same as the Node broker's, plus TLS_*, BROKER_PRODUCTION,
+# ALLOW_PLAIN_HTTP and the extra BAO_* authentication options.
+server:
+  port: ${PORT:8095}
+  address: ${HOST:127.0.0.1}
+  error:
+    whitelabel:
+      enabled: false
+  # TLS and mTLS. With TLS_CLIENT_AUTH=need every bank must present a certificate trusted by TLS_TRUSTSTORE.
+  ssl:
+    enabled: ${TLS_ENABLED:false}
+    key-store: ${TLS_KEYSTORE:}
+    key-store-password: ${TLS_KEYSTORE_PASSWORD:}
+    key-store-type: ${TLS_KEYSTORE_TYPE:PKCS12}
+    trust-store: ${TLS_TRUSTSTORE:}
+    trust-store-password: ${TLS_TRUSTSTORE_PASSWORD:}
+    trust-store-type: ${TLS_TRUSTSTORE_TYPE:}          # blank = the JVM default (PKCS12); a value here without TLS_TRUSTSTORE breaks start-up
+    client-auth: ${TLS_CLIENT_AUTH:none}
+    enabled-protocols: TLSv1.3,TLSv1.2
+
+spring:
+  application:
+    name: token-broker
+  main:
+    banner-mode: off
+  web:
+    resources:
+      add-mappings: false     # unknown paths become 404 in the ServerResponse envelope
+
+types:
+  file: ${TYPES_FILE:}
+
+broker:
+  production: ${BROKER_PRODUCTION:false}        # true: refuse to start without TLS, mTLS, OpenBao and pinned bank certificates
+  allow-plain-http: ${ALLOW_PLAIN_HTTP:false}   # true: allow plain HTTP on a network interface (only behind a local TLS proxy)
+  banks-file: ${BANKS_FILE:config/banks.json}
+  db-file: ${DB_FILE:data/registry.db}
+  key-provider: ${KEY_PROVIDER:file}
+  key-file: ${KEY_FILE:data/oprf-key.wrapped.json}
+  master-key: ${MASTER_KEY:}
+  openbao:
+    addr: ${BAO_ADDR:}
+    token: ${BAO_TOKEN:}
+    token-file: ${BAO_TOKEN_FILE:}
+    role-id: ${BAO_ROLE_ID:}
+    secret-id: ${BAO_SECRET_ID:}
+    secret-id-file: ${BAO_SECRET_ID_FILE:}
+    ca-cert: ${BAO_CACERT:}
+    mount: ${BAO_MOUNT:secret}
+    path: ${BAO_PATH:token-broker}

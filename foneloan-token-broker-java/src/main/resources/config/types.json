@@ -1,0 +1,7 @@
+{
+  "MOBILE": {
+    "pattern": "^9[6-8][0-9]{8}$",
+    "message": "Please enter a valid mobile number.",
+    "tokenFormat": "mobile"
+  }
+}
