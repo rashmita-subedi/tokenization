@@ -1,0 +1,24 @@
+# Local production-like stack: PostgreSQL + OpenBao (dev mode, NOT secure) + the vault.
+# Seed keys first - see EXPLAIN.md "Running with OpenBao".
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_DB: vault, POSTGRES_USER: vault, POSTGRES_PASSWORD: vault }
+    ports: ["5432:5432"]
+  openbao:
+    image: openbao/openbao:2
+    command: server -dev -dev-root-token-id=dev-root
+    ports: ["8200:8200"]
+  vault:
+    build: .
+    depends_on: [postgres, openbao]
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/vault
+      DB_USER: vault
+      DB_PASSWORD: vault
+      BANK_CODE: SCB
+      OPENBAO_ADDR: http://openbao:8200
+      OPENBAO_TOKEN: dev-root
+      SPRING_CONFIG_ADDITIONAL_LOCATION: file:/etc/vault/clients.yml
+    volumes: ["./deploy/clients.example.yml:/etc/vault/clients.yml:ro"]
+    ports: ["8093:8093"]
