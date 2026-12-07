@@ -8,6 +8,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -26,8 +27,11 @@ public class BrokerConfig {
 
     private static final Logger log = LoggerFactory.getLogger(BrokerConfig.class);
 
+    /** Runs the deployment checks first, so an unsafe configuration fails before any key is loaded. */
     @Bean
-    public KeyProvider keyProvider(BrokerProperties props) {
+    public KeyProvider keyProvider(BrokerProperties props, ServerProperties server, BankDirectory banks) {
+        ProductionGuard.check(props, server.getAddress(), server.getSsl(), banks);
+        if (props.production()) log.info("token broker: production mode checks passed (TLS, mTLS, OpenBao, pinned bank certificates)");
         return KeyProviders.create(props);
     }
 
@@ -70,8 +74,17 @@ public class BrokerConfig {
         return new HikariDataSource(hc);
     }
 
+    /** Refuses to start when the loaded OPRF key is not the one this registry was built with. */
     @Bean
-    public TokenRegistry tokenRegistry(HikariDataSource registryDataSource) {
-        return new TokenRegistry(new JdbcTemplate(registryDataSource));
+    public TokenRegistry tokenRegistry(HikariDataSource registryDataSource, P256Oprf.Server oprfServer) {
+        TokenRegistry registry = new TokenRegistry(new JdbcTemplate(registryDataSource));
+        String fp = oprfServer.fingerprint();
+        switch (registry.bindKeyFingerprint(fp)) {
+            case MATCHED -> log.info("token broker: OPRF key fingerprint {} matches the registry", TokenRegistry.abbreviate(fp));
+            case RECORDED_NEW -> log.info("token broker: new registry bound to OPRF key fingerprint {}", TokenRegistry.abbreviate(fp));
+            case RECORDED_LEGACY -> log.warn("token broker: existing registry had no key fingerprint; bound it to the loaded key {}. "
+                    + "Check that this is the key the registry was built with (a known customer must keep its token).", TokenRegistry.abbreviate(fp));
+        }
+        return registry;
     }
 }

@@ -103,7 +103,8 @@ public class BrokerController {
     }
 
     private BankDirectory.Bank authenticate(HttpServletRequest request) {
-        BankDirectory.Bank bank = banks.authenticate(request.getHeader(HttpHeaders.AUTHORIZATION));
+        BankDirectory.Bank bank = banks.authenticate(request.getHeader(HttpHeaders.AUTHORIZATION),
+                (java.security.cert.X509Certificate[]) request.getAttribute("jakarta.servlet.request.X509Certificate"));
         request.setAttribute(BANK_ATTRIBUTE, bank.code());
         return bank;
     }

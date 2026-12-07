@@ -3,3 +3,6 @@ data/
 config/banks.json
 *.log
 .idea/
+backups/
+*.p12
+*.pfx

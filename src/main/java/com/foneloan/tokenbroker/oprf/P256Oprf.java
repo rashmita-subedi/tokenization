@@ -68,6 +68,20 @@ public final class P256Oprf {
         return k.signum() > 0 && k.compareTo(N) < 0;
     }
 
+    /**
+     * Public fingerprint of a private key: SHA-256 over a label and the compressed public key k*G, in hex.
+     * Safe to store and log (it reveals nothing about k); used to detect that a different key was loaded.
+     */
+    public static String fingerprint(byte[] privateKey) {
+        if (!isValidPrivateKey(privateKey)) throw new IllegalArgumentException("Not a valid P-256 private key.");
+        return fingerprint(new BigInteger(1, privateKey));
+    }
+
+    private static String fingerprint(BigInteger k) {
+        byte[] pub = PARAMS.getG().multiply(k).normalize().getEncoded(true);
+        return java.util.HexFormat.of().formatHex(sha256(concat(ascii("token-broker oprf key fingerprint v1|"), pub)));
+    }
+
     // ---------------------------------------------------------------- broker side
 
     /** Holds the secret key and evaluates blinded elements. Never sees an input. */
@@ -77,6 +91,11 @@ public final class P256Oprf {
         public Server(byte[] privateKey) {
             if (!isValidPrivateKey(privateKey)) throw new IllegalArgumentException("Not a valid P-256 private key.");
             this.key = new BigInteger(1, privateKey);
+        }
+
+        /** See {@link P256Oprf#fingerprint(byte[])}. */
+        public String fingerprint() {
+            return P256Oprf.fingerprint(key);
         }
 
         /**

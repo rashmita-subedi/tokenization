@@ -195,9 +195,11 @@ src/main/java/com/foneloan/tokenbroker/
 │   ├── BankDirectory.java        loads banks.json, constant-time API key check
 │   ├── RateLimiter.java          in-memory sliding 60s window per (bank, action)
 │   ├── AuditFilter.java          one audit row per call (except GET /health)
-│   └── BrokerConfig.java         Spring wiring: key provider, OPRF server, SQLite (WAL, 1 connection)
+│   ├── ProductionGuard.java      start-up refusal of unsafe setups (plain HTTP on a network, production mode checks)
+│   └── BrokerConfig.java         Spring wiring: guard, key provider, OPRF server, SQLite (WAL, 1 connection), key binding
 ├── client/
-│   └── BrokerClient.java         bank side, plain Java with no Spring: validate, blind, call, unblind, issue
+│   ├── BrokerClient.java         bank side, plain Java with no Spring: validate, blind, call, unblind, issue
+│   └── Tls.java                  mTLS contexts, certificate fingerprints (shared by banks and broker)
 ├── keys/
 │   ├── KeyProvider.java          interface: byte[] privateKey()
 │   ├── KeyProviders.java         chooses by KEY_PROVIDER (file | openbao)
@@ -218,7 +220,8 @@ src/main/java/com/foneloan/tokenbroker/
 │   └── CommonConfig.java         IdentifierTypes bean
 └── tools/
     ├── InitKeyCommand.java       creates the OPRF key (refuses to overwrite)
-    └── AddBankCommand.java       creates a bank API key, stores only its hash
+    ├── AddBankCommand.java       creates a bank API key, stores only its hash, optionally pins its certificate
+    └── BackupCommands.java       backup (live snapshot) and verify-backup (restore drill)
 src/main/resources/
 ├── application.yml               env var → property mapping
 └── config/types.json             bundled identifier types (MOBILE only)
@@ -234,6 +237,8 @@ src/main/resources/
 * **SQLite** runs in WAL mode with a 10 s busy timeout behind a single pooled connection, so all writes are serialised.
 * **No PII in logs**: the error handler logs only the exception class name, and audit rows hold only time, bank, `METHOD /path` and status.
 * **No stack traces for expected errors**: `ApiException` disables stack capture.
+* **Key binding**: on its first start a registry records the public fingerprint of the OPRF key (`SHA-256` of `k·G`, which reveals nothing about `k`). Every later start must load the same key or the broker refuses to start.
+* **Unsafe setups fail at start-up** (`ProductionGuard`), before any key is loaded. See [section 11.11](#1111-production-deployment).
 
 ---
 
@@ -266,6 +271,12 @@ CREATE TABLE audit (
   bank   TEXT,                      -- NULL when authentication failed
   action TEXT NOT NULL,             -- e.g. "POST /token/issue"
   status INTEGER NOT NULL           -- HTTP status returned
+);
+
+-- Java broker only (the Node broker ignores it)
+CREATE TABLE broker_meta (
+  name  TEXT PRIMARY KEY,           -- 'oprf_key_fingerprint'
+  value TEXT NOT NULL               -- public fingerprint of the OPRF key this registry is bound to
 );
 ```
 
@@ -379,12 +390,25 @@ Environment variables (identical to the Node broker). They map to Spring propert
 | `KEY_PROVIDER` | `broker.key-provider` | `file` | `file` or `openbao` |
 | `KEY_FILE` | `broker.key-file` | `data/oprf-key.wrapped.json` | Wrapped key (file provider). Also used by `init-key`. |
 | `MASTER_KEY` | `broker.master-key` | *(none)* | 64 hex chars (file provider). **Must be the same value every start.** |
-| `BAO_ADDR` | `broker.openbao.addr` | *(none)* | e.g. `https://bao.internal:8200` |
-| `BAO_TOKEN` | `broker.openbao.token` | *(none)* | OpenBao token with read access |
+| `BAO_ADDR` | `broker.openbao.addr` | *(none)* | e.g. `https://bao.internal:8200` (must be https in production) |
+| `BAO_TOKEN` | `broker.openbao.token` | *(none)* | OpenBao token with read access (simplest; avoid in production) |
+| `BAO_TOKEN_FILE` | `broker.openbao.token-file` | *(none)* | File holding the token, e.g. written by an OpenBao agent |
+| `BAO_ROLE_ID` | `broker.openbao.role-id` | *(none)* | AppRole role id (login at `auth/approle`) |
+| `BAO_SECRET_ID` / `BAO_SECRET_ID_FILE` | `broker.openbao.secret-id` / `secret-id-file` | *(none)* | AppRole secret id, preferably from a file |
+| `BAO_CACERT` | `broker.openbao.ca-cert` | *(JVM default)* | PEM file of the CA that signed OpenBao's certificate |
 | `BAO_MOUNT` | `broker.openbao.mount` | `secret` | KV v2 mount |
 | `BAO_PATH` | `broker.openbao.path` | `token-broker` | Secret path |
+| `TLS_ENABLED` | `server.ssl.enabled` | `false` | Serve HTTPS |
+| `TLS_KEYSTORE` / `TLS_KEYSTORE_PASSWORD` | `server.ssl.key-store` / `key-store-password` | *(none)* | Broker's certificate and key (PKCS#12) |
+| `TLS_TRUSTSTORE` / `TLS_TRUSTSTORE_PASSWORD` | `server.ssl.trust-store` / `trust-store-password` | *(none)* | CA or certificates of the banks' client certificates (PKCS#12) |
+| `TLS_KEYSTORE_TYPE` / `TLS_TRUSTSTORE_TYPE` | `server.ssl.*-type` | `PKCS12` | |
+| `TLS_CLIENT_AUTH` | `server.ssl.client-auth` | `none` | `need` = mTLS: every bank must present a trusted certificate |
+| `BROKER_PRODUCTION` | `broker.production` | `false` | `true` = refuse to start without TLS, mTLS, OpenBao over https and a pinned certificate for every bank |
+| `ALLOW_PLAIN_HTTP` | `broker.allow-plain-http` | `false` | `true` = allow plain HTTP on a network interface. Only for a TLS proxy on the same host; refused in production mode. |
 
 Relative paths are resolved against the **current working directory** when the process starts.
+
+**Plain HTTP is never served on a network interface by accident.** With TLS off, the broker only starts when bound to loopback (`127.0.0.1`, the default) or when `ALLOW_PLAIN_HTTP=true` is set on purpose.
 
 Any Spring option can be appended after the command:
 
@@ -396,11 +420,12 @@ java -jar target/token-broker.jar broker --server.port=9000 --server.address=0.0
 
 ```json
 {
-  "SCB": { "keySha256": "e2e0...ab91", "ratePerMinute": 60,  "dailyIssueCap": 100000 },
-  "NIC": { "keySha256": "3c36...e188", "ratePerMinute": 120, "dailyIssueCap": 5000 }
+  "SCB": { "keySha256": "e2e0...ab91", "ratePerMinute": 60,  "dailyIssueCap": 100000, "certSha256": "7a1c...09fe" },
+  "NIC": { "keySha256": "3c36...e188", "ratePerMinute": 120, "dailyIssueCap": 5000,   "certSha256": "d44b...71aa" }
 }
 ```
 
+* `certSha256` (optional, **required in production mode**) pins the bank's mTLS client certificate (SHA-256 of its DER encoding; set it with `add-bank <CODE> --cert=<file>`). The bank's API key is then accepted **only** on a connection presenting that exact certificate, so a stolen API key alone is useless, and one bank's certificate cannot be used with another bank's key.
 * `ratePerMinute` (default 60) applies **separately** to `evaluate` and `issue`. One `globalToken()` call uses one of each, so 60 means about 60 new customer lookups per minute per bank.
 * `dailyIssueCap` (default 100000) counts tokens **created** (`created=true`) by that bank in the last rolling 24 h. Lookups of existing tokens do not count. This stops a compromised bank from exhausting the token space.
 * Banks are loaded **at start-up**: restart the broker after `add-bank` or after editing the file.
@@ -427,6 +452,8 @@ java -jar target/token-broker.jar broker --server.port=9000 --server.address=0.0
 
 The OPRF key `k` is the root of the whole system. **Same key = same match tokens forever. New key = every cross-bank link breaks** (the registry would treat every customer as new).
 
+**Safety net:** the registry is bound to its key's public fingerprint. If the broker is started with any other key (a regenerated file, a wrong OpenBao path, a different `MASTER_KEY` that happens to unwrap another file), it refuses to start with `The OPRF key does not match the key this registry was built with`. A registry created by the Node broker or by an older Java version has no fingerprint yet: it is bound to the key loaded on the first start, with a warning in the log, so check one known customer's token after that first start.
+
 ### Option A: `file` provider (development and test)
 
 * `init-key` generates `k` and stores it AES-256-GCM encrypted under `MASTER_KEY` in `KEY_FILE`.
@@ -444,14 +471,27 @@ The OPRF key `k` is the root of the whole system. **Same key = same match tokens
    #   bao kv put secret/token-broker oprf_private_key_hex=<64 hex>
    ```
 2. Run that command on the OpenBao host.
-3. Start the broker with:
+3. Give the broker read-only access with an AppRole (recommended over a long-lived token):
+   ```bash
+   bao policy write token-broker - <<'EOF'
+   path "secret/data/token-broker" { capabilities = ["read"] }
+   EOF
+   bao auth enable approle                                   # once per OpenBao
+   bao write auth/approle/role/token-broker token_policies=token-broker token_ttl=15m secret_id_num_uses=0
+   bao read  -field=role_id auth/approle/role/token-broker/role-id          # → BAO_ROLE_ID
+   bao write -f -field=secret_id auth/approle/role/token-broker/secret-id   # → store in a 0600 file for BAO_SECRET_ID_FILE
+   ```
+4. Start the broker with:
    ```bash
    export KEY_PROVIDER=openbao
    export BAO_ADDR=https://bao.internal:8200
-   export BAO_TOKEN=<token with read on secret/data/token-broker>
+   export BAO_CACERT=/etc/token-broker/bao-ca.pem          # if OpenBao uses a private CA
+   export BAO_ROLE_ID=<role id>
+   export BAO_SECRET_ID_FILE=/etc/token-broker/bao-secret-id
    java -jar target/token-broker.jar
    ```
-   The broker reads `GET {BAO_ADDR}/v1/{mount}/data/{path}` once at start-up, and the key then lives in memory only.
+   Instead of AppRole you can use `BAO_TOKEN_FILE` (for example the token sink of an OpenBao agent) or, for testing only, `BAO_TOKEN`.
+   The broker logs in, reads `GET {BAO_ADDR}/v1/{mount}/data/{path}` once at start-up, and the key then lives in memory only.
 
 ### Option C: HSM (future)
 
@@ -538,7 +578,9 @@ java -jar target/token-broker.jar add-bank NIC 120 5000        # 120/min, 5000 n
 
 * Bank codes must match `[A-Z0-9_]{2,20}`.
 * **The API key is printed once.** Only its SHA-256 is stored. If it is lost, run `add-bank` again with the same code: this **replaces** the key (the old one stops working after a broker restart).
-* Running `add-bank` for an existing code also resets its limits to the given or default values.
+* Running `add-bank` for an existing code also resets its limits (and certificate pin) to the given or default values.
+* Add `--cert=<bank-cert.pem>` to pin the bank's mTLS client certificate (required in production mode, see 11.11).
+* Restart the broker afterwards: banks are read at start-up.
 
 ### 11.6 Start the broker
 
@@ -652,7 +694,7 @@ Tests start real brokers on random ports in temporary folders, so they need no s
 
 ### 11.10 Running it as a long-lived service (example)
 
-There is no Dockerfile or service unit in the repository. A minimal systemd unit could look like this (adapt the paths and how secrets are injected):
+There is no Dockerfile or service unit in the repository. A systemd unit for the production setup of 11.11 could look like this:
 
 ```ini
 [Unit]
@@ -661,19 +703,147 @@ After=network-online.target
 
 [Service]
 User=tokenbroker
-WorkingDirectory=/opt/token-broker          # data/ and config/ live here
-Environment=HOST=10.0.0.5
-Environment=KEY_PROVIDER=openbao
-Environment=BAO_ADDR=https://bao.internal:8200
-EnvironmentFile=/etc/token-broker/secrets.env   # BAO_TOKEN=... (mode 0600)
+WorkingDirectory=/opt/token-broker                 # data/ and config/ live here
+EnvironmentFile=/etc/token-broker/broker.env       # the variables of 11.11 step 5 (mode 0600, owner tokenbroker)
 ExecStart=/usr/bin/java -jar /opt/token-broker/token-broker.jar
 Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/token-broker/data
 
 [Install]
 WantedBy=multi-user.target
 ```
 
 Run **exactly one** instance: the rate limiter is in memory and SQLite is single-node (see [section 18](#18-production-checklist)).
+
+### 11.11 Production deployment
+
+Production mode (`BROKER_PRODUCTION=true`) makes the broker **refuse to start** unless all of these hold, and it lists every missing item:
+
+* TLS is on (`TLS_ENABLED=true`) and client certificates are required (`TLS_CLIENT_AUTH=need`);
+* the key comes from OpenBao (`KEY_PROVIDER=openbao`) over `https://`;
+* every bank in `banks.json` has a pinned client certificate (`certSha256`);
+* `ALLOW_PLAIN_HTTP` is not set.
+
+**Step 1: certificates.** You need:
+
+| Certificate | Held by | Used for |
+|---|---|---|
+| Broker server certificate + key (`broker.p12`) | Broker | HTTPS. Its name or IP must match the URL the banks use. |
+| Broker CA (`broker-ca.pem`) | Each bank | Banks trust the broker. |
+| One client certificate + key per bank (`scb.p12`, `nic.p12`) | That bank only | mTLS: proves which bank is connecting. |
+| Bank CA or the bank certificates (`banks-trust.p12`) | Broker | Broker trusts the banks. |
+
+Use your organisation's PKI where possible. For a pilot, the JDK's `keytool` is enough:
+
+```bash
+PW=<a strong password>
+# broker server certificate (use the real DNS name and IP the banks will use)
+keytool -genkeypair -alias broker -keyalg EC -groupname secp256r1 -validity 825 \
+  -dname "CN=broker.internal" -ext "SAN=dns:broker.internal,ip:10.0.0.5" \
+  -keystore broker.p12 -storetype PKCS12 -storepass "$PW"
+keytool -exportcert -rfc -alias broker -keystore broker.p12 -storepass "$PW" -file broker-ca.pem   # give to every bank
+
+# each bank creates its own key pair ON ITS SIDE and sends only the certificate (scb.pem)
+keytool -genkeypair -alias scb -keyalg EC -groupname secp256r1 -validity 825 -dname "CN=SCB" \
+  -keystore scb.p12 -storetype PKCS12 -storepass "$BANK_PW"
+keytool -exportcert -rfc -alias scb -keystore scb.p12 -storepass "$BANK_PW" -file scb.pem
+
+# broker trust store with the bank certificates it receives
+keytool -importcert -noprompt -alias scb -file scb.pem -keystore banks-trust.p12 -storetype PKCS12 -storepass "$PW"
+keytool -importcert -noprompt -alias nic -file nic.pem -keystore banks-trust.p12 -storetype PKCS12 -storepass "$PW"
+```
+
+**Step 2: the OPRF key in OpenBao**, with an AppRole for the broker ([section 10, option B](#option-b-openbao-provider-recommended-for-real-use)).
+
+**Step 3: register banks with their pinned certificates:**
+
+```bash
+java -jar token-broker.jar add-bank SCB 60 100000 --cert=scb.pem
+java -jar token-broker.jar add-bank NIC 60 100000 --cert=nic.pem
+# Bank SCB saved in config/banks.json (hash only), client certificate pinned: 7a1c...
+# API key for SCB (shown once, give it to the bank over a secure channel): tbk_...
+```
+
+**Step 4: lock down files.** `broker.p12`, `banks-trust.p12`, the AppRole secret-id file and the env file are readable only by the broker's user (`chmod 600`). The `data/` folder is writable only by it.
+
+**Step 5: environment** (for example `/etc/token-broker/broker.env`):
+
+```bash
+BROKER_PRODUCTION=true
+HOST=10.0.0.5
+PORT=8095
+TLS_ENABLED=true
+TLS_KEYSTORE=/etc/token-broker/broker.p12
+TLS_KEYSTORE_PASSWORD=<PW>
+TLS_TRUSTSTORE=/etc/token-broker/banks-trust.p12
+TLS_TRUSTSTORE_PASSWORD=<PW>
+TLS_CLIENT_AUTH=need
+KEY_PROVIDER=openbao
+BAO_ADDR=https://bao.internal:8200
+BAO_CACERT=/etc/token-broker/bao-ca.pem
+BAO_ROLE_ID=<role id>
+BAO_SECRET_ID_FILE=/etc/token-broker/bao-secret-id
+```
+
+**Step 6: start and check the log.** It should show:
+
+```
+token broker banks: SCB, NIC
+token broker: production mode checks passed (TLS, mTLS, OpenBao, pinned bank certificates)
+token broker: new registry bound to OPRF key fingerprint 9edac537598f2f26...
+```
+
+Record that fingerprint in your runbook: every later start and every backup must show the same one.
+
+**Step 7: check from a bank host:**
+
+```bash
+curl --cert-type P12 --cert scb.p12:"$BANK_PW" --cacert broker-ca.pem https://broker.internal:8095/health
+# {"status":"UP","registrySize":0}
+curl --cacert broker-ca.pem https://broker.internal:8095/health     # without a client certificate: TLS handshake fails
+```
+
+Then run one `globalToken` from each bank's agent (section 12) and confirm both get the same token for a test number.
+
+### 11.12 Backup and restore
+
+```bash
+java -jar token-broker.jar backup /backups/token-broker
+# Backup written to /backups/token-broker/token-broker-backup-20261204-075923Z (3 tokens).
+# The OPRF key is NOT included: back it up separately and never store it next to this backup.
+```
+
+* It is safe **while the broker runs**: it takes one consistent SQLite snapshot (`VACUUM INTO`), copies `banks.json`, and writes `manifest.json` with SHA-256 hashes, the token count and the key fingerprint.
+* It uses the same `DB_FILE` and `BANKS_FILE` variables as the broker, so run it from the same folder or environment.
+* **The OPRF key is deliberately not included.** Back it up separately (OpenBao snapshot, or the key file and `MASTER_KEY` in different places), so one stolen backup never holds both the registry and the key.
+* Schedule it (cron, systemd timer or Windows Task Scheduler), copy backups off the host, and prune old ones.
+
+**Restore drill** (do this regularly, not only on the bad day):
+
+```bash
+# with the production key configured (KEY_PROVIDER=openbao + BAO_*, or KEY_FILE + MASTER_KEY):
+java -jar token-broker.jar verify-backup /backups/token-broker/token-broker-backup-20261204-075923Z
+# OK    registry.db hash matches
+# OK    banks.json hash matches
+# OK    SQLite integrity check: ok
+# OK    registry has 3 tokens (manifest: 3)
+# OK    configured OPRF key is the key this backup was made with (f27b827e7d66482a...)
+# Backup verified.
+```
+
+Exit code is `0` only when everything matches, so it can run in a scheduled job.
+
+**Restore:**
+
+1. Stop the broker.
+2. Copy `registry.db` from the backup to `DB_FILE`, and **delete** any `registry.db-wal` and `registry.db-shm` next to it.
+3. Copy `banks.json` to `BANKS_FILE`.
+4. Make sure the original key is configured.
+5. Start the broker. The key-binding check confirms the key matches; then check a known customer's token.
+
+Tokens issued after the backup was taken are lost on restore. The banks still hold them, but the broker would issue different ones for those customers. Back up often enough that this window is acceptable (for example hourly), and tell the banks the restore time so they can re-register customers created after it.
 
 ---
 
@@ -690,6 +860,17 @@ t.created();  // true if this bank was the first ever to register this customer
 ```
 
 Timeouts: 5 s to connect and 10 s per request.
+
+**Over mTLS (production):** the bank presents its own certificate and trusts the broker's CA:
+
+```java
+SSLContext tls = Tls.mutual(Path.of("/etc/agent/scb.p12"), bankP12Password,   // this bank's certificate + key
+                            Path.of("/etc/agent/broker-ca.pem"), null);       // CA of the broker's certificate
+BrokerClient broker = new BrokerClient("https://broker.internal:8095", System.getenv("BROKER_API_KEY"),
+                                       IdentifierTypes.load(null), tls);
+```
+
+`BrokerClient` refuses a plain `http://` URL to any host other than localhost, so the API key can never be sent unencrypted by a configuration mistake.
 
 ### Recommended agent flow
 
@@ -714,7 +895,7 @@ String token = type == PiType.MOBILE
 | 400 (field `value` or `type`) | The customer value or type is invalid. Thrown **before any network call**, and the value is never echoed. | Return a validation error to the user. |
 | 429 (+ `Retry-After`) | Rate limit or daily cap | Queue and retry after the delay. |
 | 503 | Broker unreachable or timed out (or token space exhausted) | **Queue and retry.** Do **not** fall back to a bank-local random token: it would never match across banks. |
-| 502 | Integration fault: wrong API key (401), bad request (400), 404, 409, 5xx, or an unreadable or invalid answer from the broker | Alert ops; this is configuration, not customer input. |
+| 502 | Integration fault: wrong API key or certificate (401), TLS handshake failure (untrusted certificate), bad request (400), 404, 409, 5xx, or an unreadable or invalid answer from the broker | Alert ops; this is configuration, not customer input. |
 
 Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfigured key is never shown to a customer as "invalid mobile number".
 
@@ -743,8 +924,13 @@ Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfi
 | 17 | Broker starts without a key file | Refuses to start: "OPRF key file not found … Run init-key first". |
 | 18 | Wrong `MASTER_KEY` | Refuses to start: "Cannot unwrap the OPRF key … (wrong MASTER_KEY or damaged file)". |
 | 19 | `banks.json` missing | Refuses to start: "No banks file at … Create one with add-bank". |
-| 20 | **OPRF key lost or regenerated** | Every number now produces a *new* match token, so every customer becomes "new" and gets a new global token. Cross-bank links between old and new registrations are broken. **Avoid at all costs: back up the key.** |
-| 21 | `registry.db` lost, key intact | Match tokens are the same, but the global tokens are re-drawn, so they no longer equal what banks and Central already hold. **Back up the DB too.** |
+| 20 | **OPRF key lost, regenerated or wrong** | The broker **refuses to start** ("does not match the key this registry was built with") instead of silently issuing new tokens. If the key is truly lost there is no recovery: every number would produce a new match token, so every cross-bank link breaks. **Back up the key.** |
+| 21 | `registry.db` lost, key intact | Restore it from the latest `backup` (11.12). Without a backup, the global tokens are re-drawn and no longer equal what banks and Central already hold. |
+| 21a | Broker started with `HOST=0.0.0.0` and no TLS | Refuses to start ("plain HTTP on 0.0.0.0"), unless `ALLOW_PLAIN_HTTP=true` is set for a local TLS proxy. |
+| 21b | `BROKER_PRODUCTION=true` with any missing safeguard | Refuses to start and lists every missing item. |
+| 21c | A bank's API key is stolen, but not its certificate's private key | `401`: the key only works on a connection with that bank's pinned certificate. |
+| 21d | Bank connects without a client certificate, or with one the broker doesn't trust | TLS handshake fails; `BrokerClient` reports `502` (configuration fault). |
+| 21e | Agent configured with `http://` to a remote broker | `BrokerClient` constructor throws; nothing is sent. |
 | 22 | Same digits registered under a future second type | No collision, because the type is part of the OPRF input. A `409` exists only as a safety net. |
 | 23 | Token space nearly full (`mobile` format, about 3×10⁸) | Collision retries rise, then `503 Could not allocate a unique token`. The daily cap guards against deliberate exhaustion. |
 | 24 | Two broker instances on the same SQLite file or behind a load balancer | **Not supported.** Rate limits would be per instance and SQLite is single-node. See [section 18](#18-production-checklist). |
@@ -764,6 +950,7 @@ Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfi
 * API keys are stored only as SHA-256 hashes and checked in constant time.
 * Tokens are never cached (`Cache-Control: no-store`).
 * Every call except `/health` is audited without request data.
+* With production mode: TLS 1.2/1.3 only, every bank authenticated by **both** its client certificate and its API key (pinned to each other), the key only ever in memory (from OpenBao), and the registry refuses any other key.
 
 **Honest limits: understand these**
 
@@ -772,7 +959,8 @@ Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfi
 * **The broker learns linkage metadata**: which bank first registered a match token (`issued_by`), and, while it runs, that two banks asked for the same match token. It does not learn who the person is.
 * Global tokens for `MOBILE` **look like real mobile numbers**. Downstream systems must never treat them as dialable.
 * `P256Oprf` uses `BigInteger` arithmetic, which is not constant time. This matters mainly on the bank side (which hashes the real value) against an attacker with precise local timing. Review it before production.
-* Transport security (TLS/mTLS) is **not built in**. Put the broker behind TLS, and ideally mTLS per bank.
+* TLS/mTLS is built in but **off by default** for local development. Production mode enforces it.
+* `GET /health` needs no authentication and reveals the registry size (the number of distinct customers). Under mTLS only holders of a trusted certificate can reach it at all.
 
 ---
 
@@ -782,12 +970,12 @@ Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfi
 
 | What | How | Note |
 |---|---|---|
-| OPRF key | Copy `data/oprf-key.wrapped.json`, or back up the OpenBao secret | Store **separately** from `MASTER_KEY`. |
-| `MASTER_KEY` | In your secret store | Never in the same place as the key file. |
-| Registry | `sqlite3 data/registry.db ".backup backup.db"` (safe while running) | Copying only the `.db` file while running can miss WAL data. |
-| `banks.json` | Copy it | It holds only hashes, but you still need it. |
+| Registry + `banks.json` | `java -jar token-broker.jar backup <dir>` (safe while running; see 11.12) | Never copy only the `.db` file of a running broker: it can miss WAL data. |
+| OPRF key | OpenBao snapshot / backup of `secret/token-broker`, or copy `data/oprf-key.wrapped.json` | Store **separately** from the registry backups and from `MASTER_KEY`. |
+| `MASTER_KEY` (file provider) | In your secret store | Never in the same place as the key file. |
+| Certificates and trust stores | Your PKI / secret store | Needed to rebuild the host. |
 
-Run restore drills: restore to a new folder, start the broker with the same key, and check that a known client gets the same token.
+Run restore drills with `verify-backup` (11.12), and now and then a full restore into a new folder, checking that a known customer keeps its token.
 
 ### Inspecting
 
@@ -809,9 +997,9 @@ sqlite3 data/registry.db "SELECT datetime(ts/1000,'unixepoch'), bank, action, st
 * `registrySize` growth against the token space (alert well before it is nearly full).
 * The audit table grows forever; archive or prune it on a schedule.
 
-### Rotating a bank's API key
+### Rotating a bank's API key or certificate
 
-`add-bank SCB` (this replaces the hash) → give the new key to SCB → restart the broker. Restart is required because banks are loaded at start-up.
+`add-bank SCB <rate> <cap> --cert=<new or current scb.pem>` (this replaces the key hash and pin) → add the new certificate to the broker trust store if it changed → give the new key to SCB → restart the broker. Restart is required because banks and trust stores are loaded at start-up. Plan certificate renewals before expiry: an expired certificate fails the TLS handshake (`502` at the bank).
 
 ### Removing a bank
 
@@ -829,9 +1017,18 @@ Delete its entry from `banks.json` and restart. Its existing tokens stay valid f
 | `... already exists; refusing to overwrite` | `init-key` run twice | Expected. |
 | `No banks file at config/banks.json` | No bank added yet, or the wrong working folder | `add-bank <CODE>`, or set `BANKS_FILE`. |
 | `Unknown KEY_PROVIDER` | Typo | Use `file` or `openbao`. |
-| `BAO_ADDR and BAO_TOKEN are required` / `OpenBao returned 403` | OpenBao settings or policy | Check the token's policy on `<mount>/data/<path>`. |
+| `The openbao key provider needs BAO_ADDR and one of ...` | No OpenBao authentication configured | Set `BAO_ROLE_ID` + `BAO_SECRET_ID_FILE`, or `BAO_TOKEN_FILE`. |
+| `OpenBao returned 403` / `AppRole login returned 400` | OpenBao policy, role id or secret id | Check the policy on `<mount>/data/<path>` and the AppRole credentials. |
+| `OpenBao is unreachable ... PKIX path building failed` | OpenBao's certificate is from a private CA | Set `BAO_CACERT` to that CA's PEM file. |
+| `The OPRF key does not match the key this registry was built with` | A different key than the one the registry was created with | Restore the original key. **Never** delete `broker_meta` to get past this: every cross-bank link would break. |
+| `Refusing to start: plain HTTP on 0.0.0.0` | Bound to a network interface without TLS | Enable TLS (11.11), or `ALLOW_PLAIN_HTTP=true` only behind a local TLS proxy. |
+| `Refusing to start in production mode: ...` | A safeguard is missing | Fix each listed item (11.11). |
+| `certSha256 must be the SHA-256 fingerprint ...` | Malformed pin in `banks.json` | Re-run `add-bank <CODE> --cert=<file>`. |
+| `Broker URL must be https://` (in the bank agent) | `http://` URL to a remote broker | Use `https://` and an `SSLContext` (section 12). |
+| Bank gets `502 TLS handshake with the token broker failed` | Bank certificate not in the broker trust store, expired, or the bank doesn't trust the broker's CA | Check both trust stores and certificate dates. |
+| Bank gets `502 ... answered 401` over mTLS | API key and certificate don't belong to the same bank (pin mismatch) | Re-run `add-bank` with the right `--cert`, restart. |
 | `Port 8095 was already in use` | Another broker is running | Stop it or set `PORT`. |
-| Other machines cannot connect | Default `HOST=127.0.0.1` | Set `HOST=0.0.0.0` (behind a firewall/TLS). |
+| Other machines cannot connect | Default `HOST=127.0.0.1` | Set `HOST` to the server's interface **and** enable TLS (11.11). |
 | `401` with a key that just worked | `add-bank` replaced the key, or the broker was restarted with another `banks.json` | Re-issue the key and restart. |
 | New bank gets `401` | The broker was not restarted after `add-bank` | Restart. |
 | Client always gets `502` | Wrong API key, wrong URL path, or a type mismatch between bank and broker | Check the broker audit row for the status it returned. |
@@ -843,7 +1040,7 @@ Delete its entry from `banks.json` and restart. Its existing tokens stay valid f
 
 ## 17. Tests
 
-`./mvnw test` runs them all. They cover:
+`./mvnw test` runs them all. For manual, step-by-step testing (curl, mTLS, OpenBao, backup and restore) see [TESTING_GUIDE.md](TESTING_GUIDE.md). The automated tests cover:
 
 | Class | What is proven |
 |---|---|
@@ -851,22 +1048,40 @@ Delete its entry from `banks.json` and restart. Its existing tokens stay valid f
 | `BrokerTest` | Same mobile at two banks gives the same token; stable across restart; concurrent issues give one token; 401 for missing, wrong or unknown keys; validation envelope never echoes values; client rejects bad mobiles before any network call; 429 + `Retry-After` per bank; daily cap; unreachable gives 503; wrong key gives 502; registry holds no real value; `/health` needs no auth; every call is audited without data. |
 | `TokenRegistryTest` | Token collision draws again; match token of another type gives 409; rate limiter window slides. |
 | `KeyProviderTest` | File provider never silently creates a key; wrong master key fails; master key must be 256-bit hex; OpenBao KV v2 read with the token header; OpenBao failures are loud; provider factory. |
+| `ProductionReadinessTest` | Broker refuses a different key than the registry's, and works again with the original; plain HTTP on a network interface refused; client refuses `http://` to a remote host; production mode lists every missing safeguard; **full production start** (TLS, mTLS, https OpenBao with private CA and AppRole) with the same token across banks, a stolen API key on another bank's certificate rejected, missing or untrusted certificates rejected as `502`; `add-bank --cert` pins; backup while running, verify, wrong key detected, tampering detected, and a restore that gives the same tokens. |
 
 ---
 
 ## 18. Production checklist
 
-* [ ] **TLS, ideally mTLS per bank** (`server.ssl.*` with `client-auth=need` and a trust store of bank certificates, or a TLS-terminating proxy). The API key alone over plain HTTP is not enough.
-* [ ] **Key in OpenBao or an HSM**, not the file provider. The key is never stored on the same disk as `registry.db`.
-* [ ] **Backups** of the key (separately from any wrapping key) and of the registry, with **restore drills**.
+Built in and enforced by `BROKER_PRODUCTION=true` (you still have to do the setup in 11.11):
+
+* [x] **TLS and mTLS per bank**, with each bank's certificate pinned to its API key.
+* [x] **Key from OpenBao** over https (AppRole or token file, private CA supported); the dev key file is refused.
+* [x] **No plain HTTP on a network interface** by accident (also outside production mode).
+* [x] **Wrong-key protection**: the registry is bound to its key's fingerprint.
+* [x] **Backup and verify commands**, safe on a running broker.
+* [x] **Version control** (git).
+
+Still to do before go-live:
+
+* [ ] Create the certificates, OpenBao policy and AppRole, and run 11.11 end to end on the target host.
+* [ ] Schedule `backup`, copy backups off the host, schedule `verify-backup`, and back up the OpenBao secret separately. Do one full restore drill.
 * [ ] **Never regenerate the key** on a live system; make this a documented operational rule.
-* [ ] **High availability**: for more than one replica, replace the SQLite `DataSource` in `BrokerConfig` with PostgreSQL (change `AUTOINCREMENT` in the audit table to an identity column) and move `RateLimiter` to a shared store such as Redis.
-* [ ] **Constant-time review** of `P256Oprf` hash-to-curve.
+* [ ] **Bank side**: `BrokerClient` over mTLS in each agent, a retry queue for `503`/`429`, the one-time backfill of existing customers, and matching in Central.
+* [ ] **Governance**: who runs the broker and holds the key (separate from Central), and the legal basis for cross-bank matching.
+* [ ] **Independent security review** of `P256Oprf`, including the non-constant-time hash-to-curve (bank side).
 * [ ] Bind to a private interface (`HOST`) and firewall it to the bank agents only.
-* [ ] Monitoring and alerting on `/health`, 401/429/5xx audit rates, and token-space usage.
-* [ ] Audit table retention policy.
 * [ ] Tight `ratePerMinute` and `dailyIssueCap` per bank.
-* [ ] Legal and compliance sign-off on cross-bank matching.
+
+Should have for the pilot or soon after:
+
+* [ ] Monitoring and alerting on `/health`, 401/429/5xx audit rates, certificate expiry, and token-space usage.
+* [ ] Audit table retention policy.
+
+Before rolling out to all banks:
+
+* [ ] **High availability**: for more than one replica, replace the SQLite `DataSource` in `BrokerConfig` with PostgreSQL (change `AUTOINCREMENT` in the audit table to an identity column) and move `RateLimiter` to a shared store such as Redis.
 
 ---
 

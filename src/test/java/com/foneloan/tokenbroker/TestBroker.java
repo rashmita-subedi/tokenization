@@ -31,11 +31,13 @@ public final class TestBroker implements AutoCloseable {
     public static final String MASTER = randomHex(32);
     public static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
-    public record Options(List<String> banks, int ratePerMinute, long dailyIssueCap, Map<String, String> keys) {
-        public static Options defaults() { return new Options(List.of("SCB", "NIC"), 60, 1000, null); }
-        public Options rate(int r) { return new Options(banks, r, dailyIssueCap, keys); }
-        public Options cap(long c) { return new Options(banks, ratePerMinute, c, keys); }
-        public Options keys(Map<String, String> k) { return new Options(banks, ratePerMinute, dailyIssueCap, k); }
+    /** @param args extra Spring arguments, e.g. TLS settings */
+    public record Options(List<String> banks, int ratePerMinute, long dailyIssueCap, Map<String, String> keys, List<String> args) {
+        public static Options defaults() { return new Options(List.of("SCB", "NIC"), 60, 1000, null, List.of()); }
+        public Options rate(int r) { return new Options(banks, r, dailyIssueCap, keys, args); }
+        public Options cap(long c) { return new Options(banks, ratePerMinute, c, keys, args); }
+        public Options keys(Map<String, String> k) { return new Options(banks, ratePerMinute, dailyIssueCap, k, args); }
+        public Options args(String... a) { return new Options(banks, ratePerMinute, dailyIssueCap, keys, List.of(a)); }
     }
 
     public final Path dir;
@@ -48,7 +50,8 @@ public final class TestBroker implements AutoCloseable {
         this.dir = dir;
         this.keys = keys;
         this.ctx = ctx;
-        this.url = "http://127.0.0.1:" + ((WebServerApplicationContext) ctx).getWebServer().getPort();
+        boolean tls = ctx.getEnvironment().getProperty("server.ssl.enabled", Boolean.class, false);
+        this.url = (tls ? "https" : "http") + "://127.0.0.1:" + ((WebServerApplicationContext) ctx).getWebServer().getPort();
     }
 
     public static TestBroker start(Path dir) {
@@ -59,14 +62,19 @@ public final class TestBroker implements AutoCloseable {
         Map<String, String> keys = o.keys() != null ? o.keys() : writeBanks(dir, o.banks(), o.ratePerMinute(), o.dailyIssueCap());
         Path keyFile = dir.resolve("oprf-key.wrapped.json");
         new WrappedFileKeyProvider(keyFile, MASTER).privateKey(true);
-        ConfigurableApplicationContext ctx = new SpringApplicationBuilder(TokenBrokerApplication.class).run(
+        List<String> args = new java.util.ArrayList<>(List.of(
                 "--server.port=0",
                 "--broker.banks-file=" + dir.resolve("banks.json"),
                 "--broker.db-file=" + dir.resolve("registry.db"),
                 "--broker.key-provider=file",
                 "--broker.key-file=" + keyFile,
                 "--broker.master-key=" + MASTER,
-                "--logging.level.root=WARN");
+                "--logging.level.root=WARN"));
+        // an extra argument replaces the default with the same name (Spring would join duplicates with a comma)
+        var overridden = o.args().stream().map(a -> a.substring(0, a.indexOf('=') < 0 ? a.length() : a.indexOf('='))).toList();
+        args.removeIf(a -> overridden.contains(a.substring(0, a.indexOf('='))));
+        args.addAll(o.args());
+        ConfigurableApplicationContext ctx = new SpringApplicationBuilder(TokenBrokerApplication.class).run(args.toArray(String[]::new));
         return new TestBroker(dir, keys, ctx);
     }
 

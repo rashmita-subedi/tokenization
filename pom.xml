@@ -58,6 +58,31 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
+            <!-- Bank-side library (token-broker-0.1.0-client.jar): only what a bank's agent needs to call the broker.
+                 Use with <classifier>client</classifier> and an exclusion of all transitive dependencies; the caller
+                 provides bcprov-jdk18on, jackson-databind and spring-web (for HttpStatus in ServerResponses). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>client-jar</id>
+                        <phase>package</phase>
+                        <goals><goal>jar</goal></goals>
+                        <configuration>
+                            <classifier>client</classifier>
+                            <includes>
+                                <include>com/foneloan/tokenbroker/client/**</include>
+                                <include>com/foneloan/tokenbroker/oprf/**</include>
+                                <include>com/foneloan/tokenbroker/types/**</include>
+                                <include>com/foneloan/tokenbroker/error/ApiException*.class</include>
+                                <include>com/foneloan/tokenbroker/error/ServerResponses*.class</include>
+                                <include>config/types.json</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
 </project>
