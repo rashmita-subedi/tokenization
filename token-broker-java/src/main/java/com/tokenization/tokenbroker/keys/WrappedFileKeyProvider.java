@@ -62,6 +62,17 @@ public class WrappedFileKeyProvider implements KeyProvider {
         }
     }
 
+    /** Stores a given key (for example a key share) in a new file; refuses to overwrite an existing key file. */
+    public synchronized void store(byte[] key) {
+        if (!P256Oprf.isValidPrivateKey(key)) throw new IllegalArgumentException("Not a valid P-256 private key.");
+        if (Files.exists(file)) throw new IllegalStateException(file + " already exists; refusing to overwrite an OPRF key.");
+        try {
+            write(key);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot write the OPRF key file " + file + ": " + e.getMessage(), e);
+        }
+    }
+
     private byte[] unwrap(JsonNode w) {
         byte[] key;
         try {

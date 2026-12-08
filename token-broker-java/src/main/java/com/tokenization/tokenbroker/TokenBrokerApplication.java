@@ -3,6 +3,7 @@ package com.tokenization.tokenbroker;
 import com.tokenization.tokenbroker.tools.AddBankCommand;
 import com.tokenization.tokenbroker.tools.BackupCommands;
 import com.tokenization.tokenbroker.tools.InitKeyCommand;
+import com.tokenization.tokenbroker.tools.SplitKeyCommand;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
@@ -17,6 +18,8 @@ import java.util.Arrays;
  *   java -jar token-broker.jar add-bank CODE [rate] [cap] [--cert=FILE]   register a bank, print its API key once
  *   java -jar token-broker.jar backup DIR                                 snapshot the registry and banks.json
  *   java -jar token-broker.jar verify-backup DIR                          check a backup (restore drill)
+ *   java -jar token-broker.jar split-key --threshold=T --member=BANK=URL... --out=DIR [--new]
+ *                                                                         split the OPRF key into bank shares (threshold mode)
  * </pre>
  */
 @SpringBootApplication(exclude = DataSourceAutoConfiguration.class)   // the broker builds its own registry DataSource
@@ -31,8 +34,9 @@ public class TokenBrokerApplication {
             case "add-bank" -> System.exit(AddBankCommand.run(rest, System.getenv()));
             case "backup" -> System.exit(BackupCommands.backup(rest, System.getenv()));
             case "verify-backup" -> System.exit(BackupCommands.verify(rest, System.getenv()));
+            case "split-key" -> System.exit(SplitKeyCommand.run(rest, System.getenv()));
             default -> {
-                System.err.println("Unknown command \"" + cmd + "\". Use broker, init-key, add-bank, backup or verify-backup.");
+                System.err.println("Unknown command \"" + cmd + "\". Use broker, init-key, add-bank, backup, verify-backup or split-key.");
                 System.exit(1);
             }
         }

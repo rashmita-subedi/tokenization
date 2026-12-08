@@ -2,9 +2,11 @@ package com.tokenization.tokenagent.config;
 
 import com.tokenization.tokenagent.token.PiType;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -81,9 +83,35 @@ public record AgentProperties(@DefaultValue("false") boolean production,
     /**
      * @param types     PI types that get the broker's global token (the broker must define a type of the same name)
      * @param typesFile the broker's identifier-type file; blank = the copy bundled with the client library
+     * @param sharesFile   threshold mode: the share directory (BROKER_SHARES_FILE). Then {@code url}/{@code apiKey} are the
+     *                     token registry's, and the OPRF is computed by the banks' share services listed in the file.
+     * @param shareApiKeys threshold mode: this bank's API key at each share service, "SCB=tbk_…,NIC=tbk_…" (BROKER_SHARE_API_KEYS)
      */
     public record Broker(@DefaultValue("false") boolean enabled, String url, String apiKey,
-                         @DefaultValue("MOBILE") Set<PiType> types, String typesFile, TlsFiles tls) {}
+                         @DefaultValue("MOBILE") Set<PiType> types, String typesFile, TlsFiles tls,
+                         String sharesFile, String shareApiKeys) {
+
+        @ConstructorBinding
+        public Broker { }
+
+        public Broker(boolean enabled, String url, String apiKey, Set<PiType> types, String typesFile, TlsFiles tls) {
+            this(enabled, url, apiKey, types, typesFile, tls, null, null);
+        }
+
+        public boolean threshold() { return !isBlank(sharesFile); }
+
+        /** BROKER_SHARE_API_KEYS parsed: bank code → API key. */
+        public Map<String, String> shareApiKeyMap() {
+            Map<String, String> out = new LinkedHashMap<>();
+            if (isBlank(shareApiKeys)) return out;
+            for (String pair : shareApiKeys.split(",")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) throw new IllegalStateException("BROKER_SHARE_API_KEYS must look like SCB=tbk_…,NIC=tbk_… (a pair has no '=')");
+                out.put(pair.substring(0, eq).trim().toUpperCase(Locale.ROOT), pair.substring(eq + 1).trim());
+            }
+            return out;
+        }
+    }
 
     public AgentProperties {
         if (vault == null) vault = new Vault("embedded", null, null, null, "CLIENT_RESPONSE", "BACKFILL", Duration.ofSeconds(10), null);

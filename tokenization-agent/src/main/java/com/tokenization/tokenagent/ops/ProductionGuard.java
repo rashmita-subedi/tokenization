@@ -2,11 +2,13 @@ package com.tokenization.tokenagent.ops;
 
 import com.tokenization.tokenagent.config.AgentProperties;
 import com.tokenization.tokenagent.config.OutboundTls;
+import com.tokenization.tokenbroker.client.ShareDirectory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -63,6 +65,15 @@ public class ProductionGuard {
             p.add("cross-bank matching is off: set BROKER_ENABLED=true with BROKER_URL and BROKER_API_KEY");
         } else {
             if (!OutboundTls.isHttps(broker.url())) p.add("BROKER_URL must be https://");
+            if (broker.threshold()) {
+                try {
+                    ShareDirectory shares = ShareDirectory.load(Path.of(broker.sharesFile()));
+                    shares.members().stream().filter(m -> !OutboundTls.isHttps(m.url()))
+                            .forEach(m -> p.add("share service " + m.bank() + " in BROKER_SHARES_FILE must be https://"));
+                } catch (IllegalArgumentException e) {
+                    p.add("BROKER_SHARES_FILE: " + e.getMessage());
+                }
+            }
             if (broker.tls() == null || !broker.tls().hasKeyStore()) {
                 p.add("no client certificate for the broker: set BROKER_TLS_KEYSTORE (the broker requires mTLS in production)");
             }

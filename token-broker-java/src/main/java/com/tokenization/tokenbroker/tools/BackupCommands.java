@@ -143,17 +143,14 @@ public final class BackupCommands {
 
     /** Fingerprint of the key the environment points at, or null when no key is configured. */
     static String configuredKeyFingerprint(Map<String, String> env) {
+        // registry mode (threshold OPRF): the registry is bound to the group public key in the share directory
+        if ("registry".equalsIgnoreCase(env.get("BROKER_MODE")) && env.get("SHARES_FILE") != null) {
+            return com.tokenization.tokenbroker.client.ShareDirectory.load(Path.of(env.get("SHARES_FILE"))).fingerprint();
+        }
         String provider = env.getOrDefault("KEY_PROVIDER", "file");
         boolean configured = provider.equalsIgnoreCase("openbao") ? env.containsKey("BAO_ADDR") : env.containsKey("MASTER_KEY");
         if (!configured) return null;
-        BrokerProperties p = new BrokerProperties(
-                env.getOrDefault("BANKS_FILE", "config/banks.json"), env.getOrDefault("DB_FILE", "data/registry.db"), provider,
-                env.getOrDefault("KEY_FILE", "data/oprf-key.wrapped.json"), env.get("MASTER_KEY"),
-                new BrokerProperties.OpenBao(env.get("BAO_ADDR"), env.get("BAO_TOKEN"), env.getOrDefault("BAO_MOUNT", "secret"),
-                        env.getOrDefault("BAO_PATH", "token-broker"), env.get("BAO_TOKEN_FILE"), env.get("BAO_ROLE_ID"),
-                        env.get("BAO_SECRET_ID"), env.get("BAO_SECRET_ID_FILE"), env.get("BAO_CACERT")),
-                false, false);
-        return P256Oprf.fingerprint(KeyProviders.create(p).privateKey());
+        return P256Oprf.fingerprint(KeyProviders.create(BrokerProperties.fromEnv(env)).privateKey());
     }
 
     private static Connection open(Path db, boolean readOnly) throws SQLException {

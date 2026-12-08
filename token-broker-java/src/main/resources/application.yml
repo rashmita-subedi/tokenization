@@ -33,6 +33,11 @@ types:
 broker:
   production: ${BROKER_PRODUCTION:false}        # true: refuse to start without TLS, mTLS, OpenBao and pinned bank certificates
   allow-plain-http: ${ALLOW_PLAIN_HTTP:false}   # true: allow plain HTTP on a network interface (only behind a local TLS proxy)
+  # Threshold OPRF: single (whole key, default) | share (one bank's key share, /oprf/evaluate only)
+  #                 | registry (/token/issue only, no key). See SERVICE_GUIDE "Threshold mode".
+  mode: ${BROKER_MODE:single}
+  share-index: ${SHARE_INDEX:0}                 # share mode: this bank's index in the share directory
+  shares-file: ${SHARES_FILE:}                  # the share directory (public): required for registry, checked by share
   banks-file: ${BANKS_FILE:config/banks.json}
   db-file: ${DB_FILE:data/registry.db}
   key-provider: ${KEY_PROVIDER:file}

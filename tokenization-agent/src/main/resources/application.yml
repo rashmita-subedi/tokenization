@@ -128,8 +128,11 @@ agent:
   # Cross-bank matching through the token broker. New values of these types get the broker's global token.
   broker:
     enabled: ${BROKER_ENABLED:false}
-    url: ${BROKER_URL:}
+    url: ${BROKER_URL:}                        # threshold mode: the token registry (BROKER_MODE=registry, holds no key)
     api-key: ${BROKER_API_KEY:}                # printed by the broker's add-bank command
+    # Threshold OPRF: the key is split among the banks' share services. Blank = one broker holding the whole key.
+    shares-file: ${BROKER_SHARES_FILE:}        # the share directory (public), the same file at every bank
+    share-api-keys: ${BROKER_SHARE_API_KEYS:}  # this bank's key at each share service: SCB=tbk_…,NIC=tbk_…,B3=tbk_…
     types: [MOBILE]
     types-file: ${BROKER_TYPES_FILE:}          # blank = the broker's bundled config/types.json
     tls:

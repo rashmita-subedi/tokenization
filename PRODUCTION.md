@@ -217,8 +217,7 @@ These changes are in Central's code base, which is not in this folder.
 2. **Trust the agents.** Accept the banks' agent certificates (mTLS) or keep Central's existing HMAC authentication; the agent passes `Authorization` headers through unchanged.
 3. **Existing data.** Central's database holds real numbers today. Before go-live, every stored mobile must be replaced by the token the bank's agent gives it (`POST /agent/tokenize` at that bank, or the bank exports its mapping).
 4. **Backfill mappings.** When a bank switches cross-bank matching on (section 8 of this runbook), apply its `old_token,new_token` file to every table that stores customer mobiles, **in file order**, in one transaction per file.
-5. **SMS, OTP and CBS calls.** Central only has tokens, so it can't send an SMS itself any more. Each bank needs a small relay that takes the token, calls its agent's `POST /agent/reveal` (role REVEAL, purpose `SMS` or `OTP`, `X-Actor`), and sends the message. Point Central's SMS/CBS base URL at that relay. This relay depends on each bank's SMS gateway, so it is not built here.
-6. **Matching.** The same person at two banks now arrives with the same `customerNumber`. Central's uniqueness rules decide what that means, for example one customer with two bank links.
+5. **Matching.** The same person at two banks now arrives with the same `customerNumber`. Central's uniqueness rules decide what that means, for example one customer with two bank links.
 
 ---
 

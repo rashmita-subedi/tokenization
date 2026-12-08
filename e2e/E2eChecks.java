@@ -31,6 +31,7 @@ public class E2eChecks {
         switch (args[1]) {
             case "main" -> main();
             case "seed" -> seed(args[2], args[3], args[4]);
+            case "register" -> register(args[2], args[3], Integer.parseInt(args[4]), args[5]);
             default -> backfill(args[2], args[3]);
         }
         System.out.println(failures == 0 ? "ALL CHECKS PASSED" : failures + " CHECK(S) FAILED");
@@ -147,6 +148,19 @@ public class E2eChecks {
     static String field(String json, String name) {
         Matcher m = Pattern.compile("\"" + name + "\":\"([^\"]*)\"").matcher(json == null ? "" : json);
         return m.find() ? m.group(1) : "";
+    }
+
+    /**
+     * Registers {@code mobile} through a bank's agent and expects {@code status}. For a refused registration also checks
+     * that nothing reached central. Used by the threshold run while share services are taken down.
+     */
+    static void register(String bank, String mobile, int status, String label) throws Exception {
+        String agent = "https://localhost:" + env("AGENT_" + bank + "_PORT");
+        int before = centralCount();
+        Resp r = post(client("client-module"), agent + "/v4/customer/registration", registration(mobile), null);
+        boolean centralOk = status == 200 ? centralCount() == before + 1 : centralCount() == before;
+        check(label + " (" + bank + " agent: " + status + (status == 200 ? "" : ", nothing sent to central") + ")",
+                r.status == status && centralOk, r.status + " " + r.body);
     }
 
     static void check(String name, boolean ok, String detail) {

@@ -3,7 +3,7 @@
 How the four services in this folder, plus Central, fit together; a data-flow diagram (DFD); one end-to-end sequence diagram; and an honest production-readiness verdict.
 
 > Diagrams are Mermaid. They render on GitHub, GitLab, VS Code (Markdown preview with Mermaid support) and in most wikis.
-> **Solid arrows are built and verified. Dashed arrows are outside this folder (Central's side) and still to be built.**
+> **All arrows shown are built and verified.** SMS/OTP delivery is handled by each bank's existing production SMS system and is not part of this design.
 >
 > How to deploy it: [PRODUCTION.md](PRODUCTION.md).
 
@@ -21,7 +21,7 @@ How the four services in this folder, plus Central, fit together; a data-flow di
 | 2 | Agent → bank-vault integration | **Fixed** | `agent.vault.mode=remote` stores, looks up and reveals through `bank-vault` (`store/RemoteVaultStore`). The `prod` profile requires it; the agent then holds no PI and no keys. |
 | 3 | `/agent/**` had no authentication | **Fixed** | API keys with roles (TOKENIZE, REVEAL, ADMIN). A reveal requires `X-Actor`, and the audit records the client and the actor. Production refuses the published development keys. |
 | 4 | No inbound TLS on the agent | **Fixed** | TLS with client certificates on the agent, vault and validation proxy. https is required to the vault, the broker and Central; plain http is refused unless it stays on the machine. |
-| 5 | Central integration | **Open (Central's code)** | PKI envelope, migrating existing real PI to tokens, applying backfill mappings, and an SMS/OTP relay per bank. Checklist in PRODUCTION.md §7. |
+| 5 | Central integration | **Open (Central's code)** | PKI envelope, migrating existing real PI to tokens, applying backfill mappings. Checklist in PRODUCTION.md §7. |
 | 6 | Backfill of bank-local tokens | **Fixed** | `tokenization-agent.jar backfill` moves stored mobiles to global tokens (vault `POST /v1/admin/retoken`) and writes the `old,new` mapping for Central. It can be re-run safely and resolves token collisions. Each move is also in the vault's audit chain. |
 | 7 | pi-validation forwarded real PI to Central | **Fixed** | `UPSTREAM=AGENT` puts it in front of the agent. In production, `UPSTREAM=CENTRAL` is refused unless explicitly allowed. |
 | 8 | Governance and review | **Open (organisation)** | Who operates the broker and holds its key (not Central); the legal basis for cross-bank matching; an independent review of the OPRF code. |
@@ -39,7 +39,6 @@ Also fixed while verifying: the bank vault could not start with OpenBao at all. 
 | **Token broker** | `token-broker-java` | Neutral zone (one for all banks) | 8095 | OPRF key `k` (from its own OpenBao), `registry.db` (match token → global token) | **No** (only blinded points) |
 | **PI validation proxy** (optional) | `pi-validation` | Each bank, in front of the agent | 8092 | nothing | **Yes**, and forwards it to the agent unchanged |
 | **Central** | `customer-be` (not in this folder) | Platform | 8081 | business data keyed by tokens | **No** (in the tokenized design) |
-| SMS/OTP relay | *to build, per bank's SMS gateway* | Each bank | | nothing | Yes, briefly, to send the message (via the agent's `/agent/reveal`) |
 
 ---
 
@@ -54,10 +53,8 @@ flowchart LR
         CLIENT["Bank client module / app backend<br/>(external entity)"]
         AGENT(["P1 Tokenization agent :8091<br/>validate · tokenize · reveal responses"])
         VAULT(["P2 Bank vault :8093<br/>lookup · store · reveal · purge"])
-        RELAY(["P3 SMS / OTP relay<br/>(to build)"])
         VDB[("D1 pi_vault + audit_log<br/>PostgreSQL")]
         BAO1[("D2 Bank OpenBao<br/>AES + HMAC keys per PI type")]
-        GW["SMS gateway / CBS<br/>(external entity)"]
     end
 
     subgraph NEUTRAL["Trust boundary: Neutral broker zone  (not operated by Central)"]
@@ -89,10 +86,6 @@ flowchart LR
     CBE -->|"7 response with tokens"| AGENT
     AGENT -->|"8 reveal batch, purpose CLIENT_RESPONSE"| VAULT
     AGENT -->|"9 response with REAL PI"| CLIENT
-
-    CBE -.->|"10 send SMS / OTP to TOKEN"| RELAY
-    RELAY -.->|"11 reveal, purpose SMS_NOTIFICATION"| VAULT
-    RELAY -.->|"12 real mobile + message"| GW
 ```
 
 **What crosses each trust boundary**
@@ -100,11 +93,11 @@ flowchart LR
 | Boundary crossing | Flows | Contains real PI? |
 |---|---|---|
 | Bank → Neutral broker | 4, 5 | **No.** A randomly blinded curve point, a match token, a global token. |
-| Bank → Central | 6, 10 (back) | **No.** Tokens only. |
-| Central → Bank | 7, 10 | **No.** Tokens only. |
-| Inside the bank | 1, 2, 3, 8, 9, 11, 12 | Yes, never leaves the bank. |
+| Bank → Central | 6 | **No.** Tokens only. |
+| Central → Bank | 7 | **No.** Tokens only. |
+| Inside the bank | 1, 2, 3, 8, 9 | Yes, never leaves the bank. |
 
-**As built:** flows 1 to 9 exist and are verified end to end in production mode by `e2e/run-e2e.sh`. Flows 10 to 12 (Central asking a bank to send an SMS) need a small bank-side relay in front of each bank's SMS gateway, which calls the agent's authenticated `POST /agent/reveal`; see PRODUCTION.md §7.
+**As built:** flows 1 to 9 exist and are verified end to end in production mode by `e2e/run-e2e.sh`. SMS/OTP sending is out of scope: each bank's existing SMS system already handles it in production.
 
 **Data stores**
 
@@ -120,7 +113,7 @@ flowchart LR
 
 ## 4. End-to-end sequence (target design)
 
-One diagram, five scenarios: (A) new customer at SCB, (B) same person at NIC, (C) repeat request, (D) Central sends an OTP, (E) broker unavailable.
+One diagram, four scenarios: (A) new customer at SCB, (B) same person at NIC, (C) repeat request, (D) broker unavailable.
 
 ```mermaid
 sequenceDiagram
@@ -129,8 +122,6 @@ sequenceDiagram
         participant C as Client module
         participant A as Tokenization agent
         participant V as Bank vault
-        participant R as SMS relay (to build)
-        participant G as SMS gateway
     end
     box rgb(240,240,240) Neutral zone
         participant B as Token broker
@@ -185,17 +176,8 @@ sequenceDiagram
         A->>CE: request with 9692479851
     end
 
-    rect rgba(171,71,188,0.08)
-        Note over R,CE: D. Central needs to send an OTP
-        CE->>R: send OTP to 9692479851
-        R->>V: POST /v1/reveal {9692479851, SMS_NOTIFICATION}
-        V->>V: check purpose, client and per-token limit, audit
-        V-->>R: 9812345678
-        R->>G: SMS to 9812345678
-    end
-
     rect rgba(234,67,53,0.08)
-        Note over C,B: E. Broker unavailable during a new registration
+        Note over C,B: D. Broker unavailable during a new registration
         C->>A: registration with a new mobile
         A->>V: lookup misses
         A->>B: POST /oprf/evaluate
@@ -245,6 +227,5 @@ It is a **validation-only** proxy: it checks PI in requests and forwards valid o
 | 5 | Backfill: `backfill --out=mapping.csv`, vault `POST /v1/admin/retoken` and `GET /v1/admin/tokens/{type}` | agent, vault | **Done** (Central applies the file) |
 | 6 | Agent closes the remaining leak paths: PI in query strings, numbers and arrays, non-JSON bodies | agent | **Done** |
 | 7 | Production guards that refuse unsafe configuration, and an end-to-end test of the production setup (`e2e/run-e2e.sh`) | all | **Done** |
-| 8 | SMS/OTP/CBS reveal relay; point Central's SMS and CBS base URLs at it | new, bank side | Open |
-| 9 | Central: PKI envelope decision; migrate existing real PI to tokens; apply backfill mapping files | Central | Open |
-| 10 | Deploy the broker per SERVICE_GUIDE §11.11; legal sign-off; crypto review | ops / org | Open |
+| 8 | Central: PKI envelope decision; migrate existing real PI to tokens; apply backfill mapping files | Central | Open |
+| 9 | Deploy the broker per SERVICE_GUIDE §11.11; legal sign-off; crypto review | ops / org | Open |

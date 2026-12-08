@@ -15,7 +15,7 @@ import java.util.List;
  * the test client certificates, so this uses Java's TLS, like E2eChecks. Trusts the test CA; presents a client
  * certificate from e2e/work/pki.
  *
- *   java Call.java <workdir> <cert|none> <url> [json body] [Header: value]...
+ *   java Call.java <workdir> <cert|none> <url> [json body | @file] [Header: value]...
  *
  * With a body it POSTs, without it GETs. Prints the body, then "[HTTP <status>]", or "[TLS REFUSED] <reason>" when
  * the server does not accept the connection.
@@ -29,6 +29,8 @@ public class Call {
             if (body == null && headers.isEmpty() && !a[i].matches("^[A-Za-z-]+: .*")) body = a[i];
             else headers.add(a[i]);
         }
+        // "@file" reads the body from a file (used by manual-helpers.ps1: PowerShell 5.1 mangles JSON arguments)
+        if (body != null && body.startsWith("@")) body = java.nio.file.Files.readString(java.nio.file.Path.of(body.substring(1)));
         KeyStore trust = KeyStore.getInstance("PKCS12");
         try (FileInputStream in = new FileInputStream(work + "/pki/trust.p12")) { trust.load(in, pw.toCharArray()); }
         TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());

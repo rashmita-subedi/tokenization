@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PI Tokenization</title>
+<meta name="claude:search" content="An interactive architecture map of a personal-information tokenization system: each bank's agent and vault, a neutral token broker, and a central platform that only sees tokens. Click a box for its brief, play a flow step by step, pick a deployment option, or pick an issue to light up the parts that solve it. Laid out like a system diagram with a side panel; also called a data-flow diagram or architecture explainer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* VOICE: plain engineering brief, same format as the team's earlier "PI Token" map
+   IDEA: one working diagram with three trust zones; whatever is clicked is explained in the panel
+   PICTURE: bank stack left, Central top right, neutral broker bottom right, token-only boundary between
+   COLOUR and TYPE: bank teal, Central indigo, broker ochre, orange accent; IBM Plex Sans + Mono
+   LAYOUT: chips, then diagram + sticky panel; stacks under 980px */
+:root{
+  --bg:#f5f6f4; --surface:#ffffff; --ink:#1b2321; --muted:#5d6966; --line:#c9d0cd;
+  --bank:#0f6e64; --bank-tint:#e3f1ee; --central:#3d4f8f; --central-tint:#e7eaf6;
+  --broker:#8a6a12; --broker-tint:#f6efdc;
+  --accent:#c2410c; --accent-tint:#fdebe0; --ok:#15803d; --no:#b91c1c;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#121716; --surface:#1a2120; --ink:#e6ecea; --muted:#9aa7a3; --line:#33403d;
+  --bank:#4fb8aa; --bank-tint:#16302c; --central:#8f9fe0; --central-tint:#1d2340;
+  --broker:#d9b45a; --broker-tint:#2e2612;
+  --accent:#f08a4b; --accent-tint:#3a2214; --ok:#4ade80; --no:#f87171; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#121716; --surface:#1a2120; --ink:#e6ecea; --muted:#9aa7a3; --line:#33403d;
+  --bank:#4fb8aa; --bank-tint:#16302c; --central:#8f9fe0; --central-tint:#1d2340;
+  --broker:#d9b45a; --broker-tint:#2e2612;
+  --accent:#f08a4b; --accent-tint:#3a2214; --ok:#4ade80; --no:#f87171; color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.5}
+.wrap{max-width:1440px;margin:0 auto;padding-block:20px 40px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:16px}
+header h1{font-size:1.5rem;margin:0;letter-spacing:-.01em;text-wrap:balance}
+header p{margin:.25rem 0 0;color:var(--muted);max-width:80ch}
+.bar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+.bar .lbl{font-size:.75rem;color:var(--muted);font-weight:600;min-width:9em}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+button.chip{font:inherit;font-size:.85rem;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:5px 12px;cursor:pointer;min-height:32px}
+button.chip:hover{border-color:var(--accent)}
+button.chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+button:focus-visible,.node:focus-visible,.node-b:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:16px;align-items:start}
+@media (max-width:980px){.main{grid-template-columns:minmax(0,1fr)}}
+.canvas{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow-x:auto;min-width:0}
+#map{display:block;width:100%;min-width:760px;height:auto}
+.zone-bank{fill:var(--bank-tint)} .zone-central{fill:var(--central-tint)} .zone-broker{fill:var(--broker-tint)}
+.zone-title{font:600 13px var(--sans);letter-spacing:.04em}
+.boundary{fill:var(--accent-tint);cursor:pointer}
+.boundary-text{font:500 11px var(--mono);fill:var(--accent)}
+.node rect{fill:var(--surface);stroke:var(--line);stroke-width:1.5}
+.node .t{font:600 13.5px var(--sans);fill:var(--ink)}
+.node .s{font:400 11px var(--mono);fill:var(--muted)}
+.node{cursor:pointer;transition:opacity .2s}
+.node.bank rect.box{stroke:var(--bank)} .node.central rect.box{stroke:var(--central)} .node.broker rect.box{stroke:var(--broker)}
+.bandb{fill:var(--bank)} .bandc{fill:var(--central)} .bandn{fill:var(--broker)}
+.node:hover rect.box{stroke-width:2.5}
+.node.sel rect.box{stroke:var(--accent);stroke-width:3}
+.node.hot rect.box{fill:var(--accent-tint);stroke:var(--accent);stroke-width:2.5}
+.dim .node:not(.hot):not(.sel){opacity:.28}
+.edge{fill:none;stroke:var(--line);stroke-width:1.6;transition:opacity .2s,stroke .2s}
+.edge.cross{stroke-dasharray:5 4}
+.dim .edge{opacity:.15}
+.edge.on{stroke:var(--accent);stroke-width:2.8;opacity:1}
+.edge.past{stroke:var(--accent);stroke-width:1.8;opacity:.45}
+.elabel{font:500 10.5px var(--mono);fill:var(--accent);opacity:0;paint-order:stroke;stroke:var(--surface);stroke-width:4px}
+.elabel.on{opacity:1}
+.stepnum{font:700 11px var(--sans);fill:#fff}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px 20px;display:flex;flex-direction:column;gap:12px;min-width:0;position:sticky;top:calc(env(safe-area-inset-top,0px) + 12px);max-height:calc(100vh - 24px);overflow:auto}
+@media (max-width:980px){.panel{position:static;max-height:none}}
+.panel h2{margin:0;font-size:1.2rem;text-wrap:balance}
+.eyebrow{font-size:.78rem;font-weight:600}
+.eyebrow.bank{color:var(--bank)} .eyebrow.central{color:var(--central)} .eyebrow.broker{color:var(--broker)} .eyebrow.accent{color:var(--accent)}
+.panel p{margin:0}
+.panel h3{margin:4px 0 0;font-size:.82rem;color:var(--muted)}
+.panel ul,.panel ol{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:.88rem}
+.kv .y{color:var(--ok);font-weight:600} .kv .n{color:var(--no);font-weight:600}
+code{font-family:var(--mono);font-size:.84em;background:var(--bg);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.tags{display:flex;flex-wrap:wrap;gap:6px}
+.steps{list-style:none;padding:0 !important;counter-reset:s}
+.steps li{display:grid;grid-template-columns:26px 1fr;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer}
+.steps li::before{counter-increment:s;content:counter(s);width:22px;height:22px;border-radius:50%;background:var(--line);color:var(--ink);font:700 12px/22px var(--sans);text-align:center}
+.steps li.cur{background:var(--accent-tint)} .steps li.cur::before{background:var(--accent);color:#fff}
+.nav{display:flex;flex-wrap:wrap;gap:8px}
+.nav button{font:inherit;font-size:.88rem;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:6px;padding:6px 12px;cursor:pointer;min-height:36px}
+.nav button:hover{border-color:var(--accent)} .nav button:disabled{opacity:.4;cursor:default}
+.panel a{color:var(--accent)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.82rem;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;border-radius:3px;display:inline-block}
+.ref{font-size:.82rem;color:var(--muted)}
+footer{font-size:.82rem;color:var(--muted);max-width:110ch}
+@media (prefers-reduced-motion:reduce){*{transition:none !important}}
+</style>
+</head><body>
+
+<div class="wrap">
+  <header>
+    <h1>PI Tokenization</h1>
+    <p>The real mobile number, name, account and email stay inside each bank. Central works on tokens, and the same person at two banks gets the same token through a neutral broker that never sees the number. Click any box for its brief, play a flow step by step, pick a deployment option, or pick an issue to see which parts solve it.</p>
+  </header>
+
+  <div class="bar"><span class="lbl">Play a flow</span><div class="chips" id="flows"></div></div>
+  <div class="bar"><span class="lbl">Deployment options</span><div class="chips" id="usecases"></div></div>
+  <div class="bar"><span class="lbl">Show what solves</span><div class="chips" id="issues"></div></div>
+
+  <div class="main">
+    <div class="canvas"><svg id="map" viewBox="0 0 1040 760" role="img" aria-label="Architecture: bank stack on the left, Central top right, neutral token broker bottom right, token-only boundary between"></svg></div>
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </div>
+
+  <div class="legend">
+    <span><i class="sw" style="background:var(--bank)"></i>Runs inside each bank (holds PI)</span>
+    <span><i class="sw" style="background:var(--central)"></i>Central (tokens only)</span>
+    <span><i class="sw" style="background:var(--broker)"></i>Neutral broker zone (no PI, not run by Central)</span>
+    <span><svg width="28" height="8" aria-hidden="true"><line x1="0" y1="4" x2="28" y2="4" stroke="var(--muted)" stroke-width="1.6" stroke-dasharray="5 4"/></svg>Leaves the bank: tokens, blinded points, match tokens, status only. Every link is mTLS.</span>
+  </div>
+  <footer>Services: <code>tokenization-agent</code> :8091 · <code>bank-vault</code> :8093 · <code>pi-validation</code> :8092 · <code>token-broker-java</code> :8095 · Central <code>customer-be</code> :8081. Verified on 2026-12-08: <code>e2e/run-e2e.sh</code> 24 checks passed, <code>--threshold</code> 36 checks passed, in production mode. Details: ARCHITECTURE.md, PRODUCTION.md, MANUAL_TEST_PLAN.md.</footer>
+</div>
+
+<script>
+{
+const W=190,H=64,COL={A:30,B:270,C:590,D:830},ROW=[70,185,300,440,555,670];
+const N={
+ client:{c:"A",r:0,z:"bank",t:"Client module",s:"bank app backend · real PI"},
+ validation:{c:"B",r:0,z:"bank",t:"PI validation proxy",s:"optional · checks PI"},
+ agent:{c:"B",r:1,z:"bank",t:"Tokenization agent",s:"validate · tokenize · reveal"},
+ callers:{c:"A",r:2,z:"bank",t:"Bank systems",s:"support · reports · REVEAL"},
+ vault:{c:"B",r:2,z:"bank",t:"Bank vault",s:"store · lookup · reveal"},
+ vdb:{c:"A",r:3,z:"bank",t:"Vault database",s:"PostgreSQL · ciphertext"},
+ bao1:{c:"B",r:3,z:"bank",t:"Bank OpenBao",s:"AES + HMAC keys per type"},
+ backfill:{c:"A",r:4,z:"bank",t:"Backfill command",s:"old token → global"},
+ nic:{c:"B",r:4,z:"bank",t:"Bank NIC",s:"identical stack, own keys"},
+ guards:{c:"A",r:5,z:"bank",t:"Start-up guards",s:"refuse unsafe config"},
+ central:{c:"C",r:1,z:"central",t:"Central (customer-be)",s:"business logic · :8081"},
+ cdb:{c:"D",r:1,z:"central",t:"Central database",s:"MySQL · tokens only"},
+ broker:{c:"C",r:3,z:"broker",t:"Token broker",s:"OPRF evaluate · issue"},
+ registry:{c:"D",r:3,z:"broker",t:"Registry",s:"match token → token"},
+ shares:{c:"C",r:4,z:"broker",t:"Share services",s:"threshold · any 2 of 3"},
+ bao2:{c:"D",r:4,z:"broker",t:"Broker OpenBao",s:"OPRF key k"},
+ sharedir:{c:"C",r:5,z:"broker",t:"Share directory",s:"shares.json · public"}
+};
+for(const k in N){N[k].x=COL[N[k].c];N[k].y=ROW[N[k].r]}
+const L=n=>[N[n].x,N[n].y+H/2],R=n=>[N[n].x+W,N[n].y+H/2],T=n=>[N[n].x+W/2,N[n].y],B=n=>[N[n].x+W/2,N[n].y+H];
+const r1=ROW[1];
+const E={
+ e1:{p:[R("client"),L("validation")],l:"real PI · mTLS"},
+ e2:{p:[B("validation"),T("agent")],l:"valid → unchanged"},
+ e3:{p:[[95,ROW[0]+H],[95,r1+46],[COL.B,r1+46]],l:"or direct"},
+ e4:{p:[[COL.B,r1+10],[155,r1+10],[155,ROW[0]+H]],l:"answer, REAL PI"},
+ e5:{p:[[COL.A+W,ROW[2]+12],[COL.B,r1+H-6]],l:"reveal + X-Actor"},
+ e6:{p:[B("agent"),T("vault")],l:"lookup · store · reveal"},
+ e7:{p:[[COL.B,ROW[2]+H-8],[COL.A+W,ROW[3]+12]],l:"ciphertext · audit"},
+ e8:{p:[T("bao1"),B("vault")],l:"keys, memory only"},
+ e9:{p:[[COL.A+W,ROW[4]+32],[245,ROW[4]+32],[245,ROW[2]+32],[COL.B,ROW[2]+32]],l:"retoken (admin)"},
+ e10:{p:[[COL.B+W,r1+18],[COL.C,r1+18]],l:"same request, TOKENS only",x:1},
+ e11:{p:[[COL.C,r1+36],[COL.B+W,r1+36]],l:"answer with tokens",x:1},
+ e12:{p:[R("central"),L("cdb")],l:"tokens"},
+ e13:{p:[[COL.B+W,r1+50],[546,r1+50],[546,ROW[3]+20],[COL.C,ROW[3]+20]],l:"blinded point · match token",x:1},
+ e14:{p:[R("broker"),L("registry")],l:"match token ↔ token"},
+ e15:{p:[[COL.D,ROW[4]+12],[COL.C+W,ROW[3]+H-10]],l:"k, memory only"},
+ e16:{p:[[COL.B+W,r1+60],[552,r1+60],[552,ROW[4]+32],[COL.C,ROW[4]+32]],l:"threshold: 2 of 3",x:1},
+ e17:{p:[T("sharedir"),B("shares")],l:"public shares"},
+ e18:{p:[[COL.B+W,ROW[4]+20],[558,ROW[4]+20],[558,ROW[3]+H-8],[COL.C,ROW[3]+H-8]],l:"own random r",x:1},
+ e19:{p:[[COL.B+W,ROW[4]+44],[540,ROW[4]+44],[540,350],[640,350],[640,r1+H]],l:"tokens only",x:1}
+};
+const ISS={
+ matching:{t:"Cross-bank matching",n:["agent","broker","registry","nic","central"],e:["e13","e14","e18","e10","e19"]},
+ nopi:{t:"No PI at Central",n:["agent","vault","central","cdb"],e:["e6","e10","e11","e12"]},
+ validation:{t:"Validation",n:["validation","agent","client"],e:["e1","e2","e3"]},
+ keys:{t:"Key custody",n:["bao1","vault","bao2","broker","shares","sharedir"],e:["e8","e15","e17"]},
+ reveal:{t:"Reveal control",n:["callers","agent","vault"],e:["e5","e6"]},
+ audit:{t:"Audit trail",n:["vault","vdb","broker","registry"],e:["e7","e14"]},
+ transport:{t:"mTLS & stolen keys",n:["agent","vault","broker","central","validation"],e:["e1","e6","e10","e13"]},
+ failsafe:{t:"Broker down",n:["agent","broker","vault","shares"],e:["e13","e16","e6"]},
+ leaks:{t:"Leak paths",n:["agent","validation"],e:["e2","e10"]},
+ migration:{t:"Existing customers",n:["backfill","vault","broker","central"],e:["e9","e13"]},
+ bruteforce:{t:"Who could reverse a token",n:["broker","registry","bao2","shares"],e:["e14","e15","e16"]},
+ open:{t:"Still open",n:["central","cdb","agent","validation"],e:["e10"]}
+};
+const UC={
+ single:{t:"Single broker (default)",n:["agent","broker","registry","bao2"],e:["e13","e14","e15"],x:"One broker holds the whole OPRF key k (from its own OpenBao) and the registry. Simplest to run. Whoever operates it must be separate from Central, because k plus the registry could be used to brute-force the ~3×10⁸ possible mobile numbers."},
+ threshold:{t:"Threshold OPRF",n:["agent","shares","sharedir","broker","registry"],e:["e16","e17","e14"],x:"k is split among the banks' share services (any 2 of 3), then destroyed. Each share answers with its part and a proof; the agent checks the proof against the public share directory and combines two valid answers. The registry holds no key. Tokens stay exactly the same as with the single broker."},
+ proxy:{t:"With PI validation proxy",n:["client","validation","agent"],e:["e1","e2"],x:"Optional, per bank. It sits in front of the agent (UPSTREAM=AGENT), refuses invalid PI and forwards valid requests byte for byte. On its own it passes real PI, so production refuses UPSTREAM=CENTRAL unless allowed on purpose."},
+ prod:{t:"Production mode",n:["guards","agent","vault","bao1","broker","bao2"],e:["e6","e8","e13","e15"],x:"TLS with client certificates on every link, keys in OpenBao, the vault on PostgreSQL, each bank's broker key pinned to its certificate. The start-up guards refuse to run anything less."},
+ dev:{t:"Development mode",n:["agent","central"],e:["e10","e11"],x:"Plain HTTP on localhost, the agent's embedded H2 vault and a local key file, published development keys, broker off (bank-local tokens). For trying things out only; every production guard refuses it."}
+};
+const FLOWS={
+ newcust:{t:"1 · New customer at SCB",steps:[
+  ["client","e3","The bank's client module sends <code>POST /v4/customer/registration</code> with mobile <code>+977 984-123-4567</code>, name, account and email, over mTLS."],
+  ["agent",null,"<b>Validate.</b> The agent checks every PI field by name: mobile against the bank's rule <code>^9[6-8][0-9]{8}$</code>, account, email, names up to 255 characters. It normalises the mobile to <code>9841234567</code>. A failed value gets a 400 and nothing leaves the bank."],
+  ["vault","e6","<b>Look up.</b> <code>POST /v1/lookup</code> at the bank vault: not stored yet (404)."],
+  ["broker","e13","<b>Blind.</b> The agent hashes the value to a curve point P (P-256), multiplies it by a fresh random r and sends only r·P. The broker applies its key k and returns k·r·P (RFC 9497 OPRF). It cannot see the number."],
+  ["agent",null,"<b>Unblind.</b> The agent removes r to get k·P and turns it into a match token <code>mt_bac4…</code>. Every bank gets the same match token for the same number, without the broker ever seeing it."],
+  ["registry","e14","<b>Issue.</b> <code>POST /token/issue</code>: first time seen, so the broker draws a random token <code>9692479851</code> and records match token → token, issued by SCB."],
+  ["vault","e6","<b>Store.</b> <code>POST /v1/tokens</code> with the token: the vault encrypts the number (AES-256-GCM), stores an HMAC match key and writes a hash-chained audit row. Name, account, email and address get bank-local tokens (<code>TKN…</code>, <code>TK…</code>, <code>…@token.invalid</code>, <code>TKT-…</code>).",["e8","e7"]],
+  ["central","e10","<b>Forward.</b> The same request goes to Central with tokens in place of every PI value."],
+  ["agent","e11","<b>Answer.</b> Central answers with tokens; the agent reveals them inside the bank (purpose <code>CLIENT_RESPONSE</code>) and the client module gets the real values back.",["e4"]]]},
+ nic:{t:"2 · Same person at NIC",steps:[
+  ["nic",null,"The same person registers at NIC, typed differently. NIC's agent validates and normalises to the same number. NIC's vault has never seen it."],
+  ["broker","e18","NIC blinds with its own random r. The broker sees a different blinded point than SCB's, and cannot link the two."],
+  ["registry","e14","The match token is the same, so the registry returns the same token <code>9692479851</code>, <code>created: false</code>."],
+  ["nic",null,"NIC stores the token and its own ciphertext, under its own keys. SCB and NIC cannot read each other's vaults."],
+  ["central","e19","Central receives <code>9692479851</code> from NIC too: it knows this is one person at two banks, and never learns the number."]]},
+ repeat:{t:"3 · Repeat request",steps:[
+  ["agent","e3","Any later request for the same customer at SCB, in any format."],
+  ["vault","e6","Vault lookup finds the token at once. No broker call, so known customers keep working even when the broker is down."],
+  ["central","e10","Central gets the same token as before."]]},
+ down:{t:"4 · Broker down",steps:[
+  ["agent","e3","A new customer registers while the broker (or too many share services) is unreachable."],
+  ["vault","e6","Vault lookup: not stored."],
+  ["broker","e13","The broker call times out or answers 503."],
+  ["agent",null,"The agent answers <b>503, retry later</b>. The registration is not sent to Central and no bank-local token is made, so no customer is ever split across two tokens. A known customer still gets 200."]]},
+ reveal:{t:"5 · Reveal inside the bank",steps:[
+  ["callers","e5","A bank system (support view, a bank report) calls <code>POST /agent/reveal</code> with the token and a purpose, its REVEAL key and <code>X-Actor</code>: who the reveal is for. SMS and OTP stay with the bank's existing SMS system."],
+  ["agent",null,"The agent allows only purposes in <code>agent.reveal.allowed-purposes</code>. A missing <code>X-Actor</code> is a 400; a TOKENIZE key is a 403."],
+  ["vault","e6","The vault checks purpose, client, PI type and the per-token limit (for example 5 an hour), then decrypts. Every decision, allowed or refused, goes into the hash-chained audit with client and actor.",["e7","e8"]],
+  ["callers","e5","The value goes back to the bank system only. Nothing reaches Central."]]},
+ backfill:{t:"6 · Move existing customers",steps:[
+  ["backfill",null,"Customers stored before cross-bank matching have bank-local tokens. The operator runs <code>tokenization-agent.jar backfill --out=mapping.csv</code>."],
+  ["vault","e9","It lists the bank's MOBILE tokens and reveals each one inside the bank (purpose <code>BACKFILL</code>)."],
+  ["broker","e13","It gets each number's global token from the broker, exactly as for a new customer."],
+  ["vault","e9","<code>POST /v1/admin/retoken</code> moves the row to the global token, with an audit row. Collisions are resolved; the command can be re-run safely."],
+  ["central",null,"The file holds <code>old_token,new_token</code> lines. Central applies them in file order, one transaction per file, before traffic reopens."]]},
+ thr:{t:"7 · Threshold evaluation",steps:[
+  ["sharedir",null,"Key ceremony: today's k is split into three shares, one per bank's OpenBao, and the whole key is destroyed. <code>shares.json</code> (threshold 2, group public key, each bank's public share) is public, the same file everywhere."],
+  ["shares","e16","The agent sends its blinded point to the share services. Each answers with kᵢ·(r·P) and a proof that it used its published share.",["e17"]],
+  ["agent",null,"The agent checks each proof and combines the first two valid answers into k·r·P. A wrong or dishonest answer is refused (<code>invalid proof</code>) and never used."],
+  ["registry","e14","The registry, which holds no key, issues the token as before. With one share down it still works; with two down, a new customer gets 503."]]}
+};
+const INFO={
+ client:{z:"bank",what:"The bank's existing app backend or client module. It sends customer requests with real PI, as today, but to the agent (or the validation proxy) instead of Central.",holds:"Real PI, as today.",ex:"Registration with mobile 9841234567, name Ram Sharma, account 22334455436.",iss:["validation","transport"]},
+ validation:{z:"bank",what:"An optional proxy that runs the same PI checks as Central used to, and forwards valid requests byte for byte. It does not tokenize, so it must sit in front of the agent.",holds:"Validation rules only.",ex:"customerNumber 12345 → 400 'Please enter a valid mobile number.' Nothing is forwarded.",iss:["validation","leaks"],ref:"Port 8092 in its README; its default config says 8093, the vault's port, so set it explicitly."},
+ agent:{z:"bank",what:"The heart of each bank's stack: a proxy between the client module and Central. It validates PI, swaps every PI value for a token, forwards the request, and swaps tokens back in Central's answer.",holds:"Nothing in production: values live in the bank vault, keys in OpenBao.",ex:"customerNumber 9841234567 → 9692479851; firstName Ram → TKNGKULEEBFXH; email → tk…@token.invalid.",iss:["nopi","validation","matching","leaks","failsafe","reveal"],ref:"Callers use API keys with roles TOKENIZE, REVEAL, ADMIN. Production refuses the published development keys."},
+ callers:{z:"bank",what:"The bank's own systems that need a real value: support views, bank reports, its existing SMS sender. They call the agent's reveal endpoint with a purpose and the person it is for.",holds:"Whatever they already hold.",ex:"POST /agent/reveal {token, purpose SUPPORT_VIEW} with X-Actor: support-desk → 9841234567.",iss:["reveal"]},
+ vault:{z:"bank",what:"The only place where token → real value is stored, per bank. Values are encrypted with AES-256-GCM; an HMAC match key finds a known value without decrypting.",holds:"Token, ciphertext, HMAC match key, key version, status, retention; a hash-chained audit log.",ex:"9692479851 → ciphertext of 9841234567, key version 1, ACTIVE.",iss:["nopi","reveal","audit","keys"],ref:"API: /v1/tokens, /v1/lookup, /v1/reveal, /v1/reveal/batch; admin: key rotate and re-encrypt, purge, stats, audit verify, retoken."},
+ vdb:{z:"bank",what:"The vault's PostgreSQL database.",holds:"pi_vault rows (ciphertext, never the value) and audit_log rows (tokens, purposes, actors, hashes).",ex:"9615938881 | MOBILE | 507154a1d3cd968e… | match key 0237bf18…",iss:["audit"],ref:"A stolen copy is useless without the keys in OpenBao. MySQL support would need schema and query changes."},
+ bao1:{z:"bank",what:"The bank's OpenBao holds the vault's AES and HMAC keys, one set per PI type, with versions for rotation.",holds:"Keys only.",ex:"MOBILE AES key v1 and v2 during a rotation; tokens never change.",iss:["keys"]},
+ backfill:{z:"bank",what:"A command of the agent that moves customers stored under bank-local tokens to the broker's global token, and writes the mapping Central needs.",holds:"Nothing; writes mapping.csv.",ex:"Moved: 1 → 9600000123,9784221585.",iss:["migration"]},
+ nic:{z:"bank",what:"Every bank runs an identical stack: its own agent, vault, database and keys. Shown once here; NIC stands for all the others.",holds:"Its own customers only.",ex:"NIC registers +977 984-123-4567 and gets the same token as SCB.",iss:["matching"]},
+ guards:{z:"bank",what:"Each service refuses to start in production with an unsafe configuration, and says why.",holds:"No data.",ex:"Agent without TLS, agent with the embedded vault, vault with development keys, proxy straight to Central: all refused.",iss:["transport","leaks"]},
+ central:{z:"central",what:"The platform's business logic. It receives the same requests as before, with tokens in place of PI, and matches customers across banks on the token.",holds:"Business data keyed by tokens.",ex:"Through the agent, the real customer-be received customerNumber 9878903964 and TKN… names, and no real values (checked 2026-12-08).",iss:["nopi","matching","open"],ref:"Before go-live (PRODUCTION.md §7): PKI envelope off behind mTLS, trust the agents, migrate stored real PI to tokens, apply backfill mappings, decide what two banks with one token means."},
+ cdb:{z:"central",what:"Central's database.",holds:"Tokens and business data only.",ex:"customer row with customerNumber 9692479851.",iss:["nopi"]},
+ broker:{z:"broker",what:"A neutral service, not run by Central, that gives every bank the same global token for the same number without seeing it.",holds:"The OPRF key k (single mode), the bank directory: API key hashes and pinned certificates.",ex:"/oprf/evaluate on a blinded point; /token/issue for a match token.",iss:["matching","bruteforce","transport","failsafe"],ref:"Per-bank rate limit (429 with Retry-After), 4 KB body limit, never echoes input. Refuses a registry made under a different key."},
+ registry:{z:"broker",what:"The broker's SQLite file: match token → random global token, which bank asked first, and an audit row per call.",holds:"mt_… → 9692479851, issued by SCB. No mobile numbers.",ex:"mt_0123…|MOBILE|9734449347|SCB",iss:["matching","audit","bruteforce"]},
+ shares:{z:"broker",what:"Threshold mode: each bank runs a share service holding one share of k. Any two valid answers are enough.",holds:"One key share and an audit log; no tokens.",ex:"With B3 down, SCB + NIC still answer: 200. With two down: 503.",iss:["keys","bruteforce","failsafe"]},
+ bao2:{z:"broker",what:"The broker's own OpenBao holding k (single mode) or each bank's share (threshold mode).",holds:"Key material only.",ex:"secret/token-broker-share-nic.",iss:["keys","bruteforce"]},
+ sharedir:{z:"broker",what:"The public share directory: threshold, the group public key and each bank's public share. Every agent and share service checks against it.",holds:"Public values only, no secrets.",ex:"threshold: 2, members SCB, NIC, B3.",iss:["keys"]}
+};
+const DOES={
+ agent:["<b>Validate</b> every PI field by name, at any depth, also in query strings, numbers and arrays.","<b>Tokenize</b>: vault lookup first; only a new mobile goes to the broker; other types get bank-local tokens.","<b>Forward</b> to Central over TLS; refuse non-JSON bodies (415) and oversized bodies; never follow redirects.","<b>Reveal</b> tokens in Central's answer for the client module (purpose CLIENT_RESPONSE).","<b>Fail safe</b>: broker down → 503, nothing sent to Central."],
+ vault:["Store a value once, encrypted, with an HMAC match key; the same value returns the same token.","Reveal only with role REVEAL, an X-Actor, an allowed purpose and within the per-token limit.","Audit every action in a hash chain; /v1/admin/audit/verify finds any edited or deleted row.","Rotate and re-encrypt keys, purge on retention or request, retoken for backfill."],
+ broker:["Authenticate each bank by API key, pinned to that bank's certificate in production.","Evaluate blinded points with k; issue one random token per match token.","Rate-limit per bank and audit every call (bank, path, status)."],
+ central:["Run the product on tokens, exactly as before.","Match one person across banks on the same token."],
+ validation:["Refuse invalid PI (400), non-JSON (415), unversioned paths (404), header/body bank mismatch.","Forward valid requests unchanged; never echo the rejected value."],
+ shares:["Check at start-up that its key share matches the public share.","Answer with its partial evaluation and a proof."]
+};
+const NEVER={
+ agent:["Send a real PI value to Central.","Make a bank-local token for a new mobile when the broker is down."],
+ vault:["Answer without an API key and the right role.","Store or log the value in clear."],
+ broker:["See a mobile number: it only sees blinded points and match tokens.","Be operated by Central."],
+ registry:["Hold a mobile number."],
+ central:["Receive real PI in the tokenized design."],
+ validation:["Tokenize: alone it passes real PI, so production refuses it in front of Central."],
+ callers:["Pass a revealed value to Central."],
+ shares:["Hold the whole key, or tokens."],
+ sharedir:["Contain a secret."],
+ bao1:["Let a key leave the bank."],
+ bao2:["Share keys with Central."]
+};
+const issueTxt={
+ matching:"The same number gives the same match token at every bank (OPRF with the broker's key), and the registry maps it to one random global token. Central sees one token for one person at many banks.",
+ nopi:"Every PI field is swapped for a token before the request leaves the bank, and swapped back in the answer inside the bank. Checked against the real customer-be: it received only tokens.",
+ validation:"Central can't check a token's format, so the agent (and optionally the proxy) validates the real value with the same rules, and refuses before anything leaves the bank.",
+ keys:"Vault keys stay in each bank's OpenBao; the OPRF key stays in the broker's OpenBao, or is split among the banks so nobody holds it. Keys are held in memory only.",
+ reveal:"Only a REVEAL key with an X-Actor and an allowed purpose can get a value, within a per-token limit, and every decision is audited. Values never go to Central.",
+ audit:"The vault's audit log is a hash chain: editing or deleting a row breaks every hash after it. The broker audits every call without request data.",
+ transport:"TLS with client certificates on every link; plain HTTP is refused unless it stays on the machine. At the broker, a bank's API key only works with that bank's certificate, so a stolen key alone is useless.",
+ failsafe:"If the broker (or too many share services) is down, a new customer gets 503 and nothing is sent to Central; known customers keep working from the vault.",
+ leaks:"The agent also covers PI in query strings, in numbers and arrays, in non-JSON bodies (415), oversized bodies, and redirects.",
+ migration:"Customers stored before cross-bank matching are moved by the backfill command; Central applies the old → new mapping.",
+ bruteforce:"With k and the registry, someone could try all ~3×10⁸ mobiles. So the broker must not be run by Central, D3 and D4 are kept apart, and threshold mode removes the single holder of k.",
+ open:"Still open: Central's changes (PRODUCTION.md §7); whether the gateway's HMAC signature covers the body the agent rewrites; the agent echoing a rejected value back to its caller; pi-validation's default port; the real Central's test database lacks bank NARBNPKA and needs the CBS connector; an independent crypto review; legal basis; broker high availability."
+};
+
+const svg=document.getElementById("map"),NS="http://www.w3.org/2000/svg";
+const el=(t,a,p=svg)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);p.appendChild(e);return e};
+const defs=el("defs",{});
+["line","accent"].forEach(c=>{const m=el("marker",{id:"ar-"+c,viewBox:"0 0 10 10",refX:9,refY:5,markerWidth:7,markerHeight:7,orient:"auto-start-reverse"},defs);el("path",{d:"M0,0L10,5L0,10z",fill:"var(--"+c+")"},m)});
+el("rect",{x:10,y:12,width:480,height:736,rx:12,class:"zone-bank"});
+el("rect",{x:570,y:12,width:460,height:360,rx:12,class:"zone-central"});
+el("rect",{x:570,y:392,width:460,height:356,rx:12,class:"zone-broker"});
+const zt=(x,y,txt,c)=>{const t=el("text",{x,y,class:"zone-title",fill:"var(--"+c+")"});t.textContent=txt};
+zt(30,44,"Inside each bank · holds PI","bank");zt(590,44,"Central · tokens only","central");zt(590,424,"Neutral broker zone · no PI","broker");
+const bd=el("g",{class:"node-b",tabindex:0,role:"button","aria-label":"What may leave the bank"});
+el("rect",{x:498,y:12,width:64,height:736,rx:8,class:"boundary"},bd);
+const bt=el("text",{x:514,y:380,class:"boundary-text","text-anchor":"middle",transform:"rotate(-90 514 380)"},bd);bt.textContent="ONLY TOKENS · BLINDED POINTS · MATCH TOKENS · STATUS";
+bd.addEventListener("click",()=>showBoundary());bd.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();showBoundary()}});
+
+const eg=el("g",{}),lg=el("g",{}),ng=el("g",{}),sg=el("g",{});
+for(const id in E){const e=E[id];
+ e.el=el("polyline",{points:e.p.map(q=>q.join(",")).join(" "),class:"edge"+(e.x?" cross":""),"marker-end":"url(#ar-line)"},eg);
+ const i=Math.floor((e.p.length-1)/2),a=e.p[i],b=e.p[i+1];
+ e.lab=el("text",{x:(a[0]+b[0])/2,y:(a[1]+b[1])/2-6,class:"elabel","text-anchor":"middle"},lg);e.lab.textContent=e.l;
+}
+for(const id in N){const n=N[id];
+ const g=el("g",{class:"node "+n.z,tabindex:0,role:"button","aria-label":n.t},ng);n.g=g;
+ el("rect",{x:n.x,y:n.y,width:W,height:H,rx:8,class:"box"},g);
+ el("rect",{x:n.x,y:n.y+10,width:4,height:H-20,class:n.z==="bank"?"bandb":n.z==="central"?"bandc":"bandn"},g);
+ const t=el("text",{x:n.x+16,y:n.y+27,class:"t"},g);t.textContent=n.t;
+ const s=el("text",{x:n.x+16,y:n.y+46,class:"s"},g);s.textContent=n.s;
+ g.addEventListener("click",()=>showNode(id));
+ g.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();showNode(id)}});
+}
+lg.parentNode.appendChild(lg);
+
+const panel=document.getElementById("panel");
+const ZN={bank:"Inside the bank",central:"Central",broker:"Neutral broker zone"};
+let flow=null,step=0,issue=null;
+function reset(){svg.classList.remove("dim");document.querySelectorAll(".node").forEach(g=>g.classList.remove("hot","sel"));
+ for(const id in E){E[id].el.classList.remove("on","past");E[id].el.setAttribute("marker-end","url(#ar-line)");E[id].lab.classList.remove("on")}
+ sg.innerHTML=""}
+function onEdge(id,cls="on"){const e=E[id];e.el.classList.add(cls);if(cls==="on"){e.el.setAttribute("marker-end","url(#ar-accent)");e.lab.classList.add("on")}}
+function badge(nid,num){const n=N[nid];el("circle",{cx:n.x+W-14,cy:n.y+14,r:10,fill:"var(--accent)"},sg);const t=el("text",{x:n.x+W-14,y:n.y+18,"text-anchor":"middle",class:"stepnum"},sg);t.textContent=num}
+function setChips(){
+ document.querySelectorAll("#flows .chip").forEach(b=>b.setAttribute("aria-pressed",b.dataset.k===flow));
+ document.querySelectorAll("#issues .chip,#usecases .chip").forEach(b=>b.setAttribute("aria-pressed",b.dataset.k===issue))}
+function back(){const b=document.getElementById("back");if(b)b.onclick=showOverview}
+function links(){panel.querySelectorAll("[data-n]").forEach(a=>a.onclick=e=>{e.preventDefault();showNode(a.dataset.n)});panel.querySelectorAll("[data-iss]").forEach(b=>b.onclick=()=>showIssue(b.dataset.iss))}
+
+function showOverview(){flow=issue=null;reset();setChips();
+ panel.innerHTML='<span class="eyebrow accent">How to read this</span><h2>PI stays in the bank. Central works on tokens.</h2>'+
+ '<p>Each bank runs a tokenization agent and a vault. Every request to Central passes through the agent, which swaps each real value for a token on the way out and back on the way in.</p>'+
+ '<p>For the mobile number, a neutral broker makes sure every bank gets the <b>same</b> token for the same person, using a blinded exchange: it never sees the number, and it is not run by Central.</p>'+
+ '<h3>Four ways to use the map</h3><ul><li>Click a box for its brief.</li><li>Play a flow and step through it with Next or the arrow keys.</li><li>Pick a deployment option to see what it switches on.</li><li>Pick an issue to light up the parts that solve it.</li></ul>'+
+ '<div class="nav"><button id="go">Start: new customer at SCB →</button></div>';
+ document.getElementById("go").onclick=()=>playFlow("newcust");}
+
+function light(s){reset();svg.classList.add("dim");s.n.forEach(n=>N[n].g.classList.add("hot"));s.e.forEach(e=>onEdge(e))}
+function partsList(s){return '<h3>Parts involved</h3><ul>'+s.n.map(n=>'<li><a href="#" data-n="'+n+'">'+N[n].t+'</a></li>').join("")+'</ul>'}
+function showUC(k){flow=null;issue=k;setChips();const s=UC[k];light(s);
+ panel.innerHTML='<span class="eyebrow accent">Deployment option</span><h2>'+s.t+'</h2><p>'+s.x+'</p>'+partsList(s)+'<div class="nav"><button id="back">← Overview</button></div>';
+ links();back()}
+function showIssue(k){flow=null;issue=k;setChips();const s=ISS[k];light(s);
+ panel.innerHTML='<span class="eyebrow accent">Issue</span><h2>'+s.t+'</h2><p>'+issueTxt[k]+'</p>'+partsList(s)+'<div class="nav"><button id="back">← Overview</button></div>';
+ links();back()}
+function showNode(id){flow=null;issue=null;setChips();reset();svg.classList.add("dim");
+ const n=N[id],i=INFO[id];n.g.classList.add("sel");
+ const inBox=(p,m)=>p[0]>=m.x-1&&p[0]<=m.x+W+1&&p[1]>=m.y-1&&p[1]<=m.y+H+1;
+ for(const eid in E){const pts=E[eid].p,ends=[pts[0],pts[pts.length-1]];
+  if(ends.some(p=>inBox(p,n))){onEdge(eid);for(const o in N){if(o!==id&&ends.some(p=>inBox(p,N[o])))N[o].g.classList.add("hot")}}}
+ const does=DOES[id]?'<h3>What it does</h3><ol>'+DOES[id].map(x=>'<li>'+x+'</li>').join("")+'</ol>':'';
+ const never=NEVER[id]?'<h3>Never</h3><ul>'+NEVER[id].map(x=>'<li>'+x+'</li>').join("")+'</ul>':'';
+ panel.innerHTML='<span class="eyebrow '+i.z+'">'+ZN[i.z]+'</span><h2>'+n.t+'</h2><p>'+i.what+'</p>'+does+
+ '<div class="kv"><span class="y">Holds</span><span>'+i.holds+'</span></div>'+never+
+ '<h3>Example</h3><p>'+i.ex+'</p><h3>Solves</h3><div class="tags">'+i.iss.map(k=>'<button class="chip" data-iss="'+k+'">'+ISS[k].t+'</button>').join("")+'</div>'+
+ (i.ref?'<p class="ref">'+i.ref+'</p>':'')+'<div class="nav"><button id="back">← Overview</button></div>';
+ links();back()}
+function showBoundary(){flow=issue=null;setChips();reset();svg.classList.add("dim");
+ ["e10","e11","e13","e16","e18","e19"].forEach(e=>onEdge(e));
+ panel.innerHTML='<span class="eyebrow accent">The rule</span><h2>What may leave the bank</h2>'+
+ '<div class="kv"><span class="y">Yes</span><span>Tokens in place of PI, business data, blinded curve points and match tokens to the broker, status codes.</span>'+
+ '<span class="n">No</span><span>Mobile numbers, names, accounts, emails, addresses, in either direction. Central has no reveal endpoint.</span>'+
+ '<span class="y">How</span><span>Every link is TLS with client certificates; each service refuses to start in production without it.</span></div>'+
+ '<p>Verified on 2026-12-08: the stand-in Central and the real customer-be received tokens only.</p><div class="nav"><button id="back">← Overview</button></div>';
+ back()}
+
+function playFlow(k){flow=k;issue=null;step=0;setChips();renderStep()}
+function renderStep(){const f=FLOWS[flow];reset();svg.classList.add("dim");
+ f.steps.forEach((s,i)=>{if(i<step){if(s[1])onEdge(s[1],"past");N[s[0]].g.classList.add("hot")}});
+ const s=f.steps[step];N[s[0]].g.classList.add("hot","sel");badge(s[0],step+1);
+ if(s[1])onEdge(s[1]);(s[3]||[]).forEach(e=>onEdge(e));
+ panel.innerHTML='<span class="eyebrow accent">Flow · step '+(step+1)+' of '+f.steps.length+'</span><h2>'+f.t.replace(/^\d · /,"")+'</h2>'+
+ '<ol class="steps">'+f.steps.map((x,i)=>'<li class="'+(i===step?"cur":"")+'" data-i="'+i+'"><span>'+(i===step?x[2]:"<b>"+N[x[0]].t+"</b>")+'</span></li>').join("")+'</ol>'+
+ '<div class="nav"><button id="prev" '+(step===0?"disabled":"")+'>← Back</button><button id="next">'+(step===f.steps.length-1?"Next flow →":"Next →")+'</button><button id="ov">Overview</button></div>';
+ panel.querySelectorAll(".steps li").forEach(li=>li.onclick=()=>{step=+li.dataset.i;renderStep()});
+ document.getElementById("prev").onclick=()=>{if(step>0){step--;renderStep()}};
+ document.getElementById("next").onclick=()=>{if(step<f.steps.length-1){step++;renderStep()}else{const ks=Object.keys(FLOWS),j=ks.indexOf(flow);j<ks.length-1?playFlow(ks[j+1]):showOverview()}};
+ document.getElementById("ov").onclick=showOverview}
+
+const mk=(id,obj,fn)=>{const box=document.getElementById(id);for(const k in obj){const b=document.createElement("button");b.className="chip";b.dataset.k=k;b.textContent=obj[k].t;b.onclick=()=>fn(k);box.appendChild(b)}};
+mk("flows",FLOWS,playFlow);mk("usecases",UC,showUC);mk("issues",ISS,showIssue);
+document.addEventListener("keydown",e=>{if(!flow)return;if(e.key==="ArrowRight")document.getElementById("next")?.click();if(e.key==="ArrowLeft")document.getElementById("prev")?.click()});
+showOverview();
+}
+</script>
+</body></html>

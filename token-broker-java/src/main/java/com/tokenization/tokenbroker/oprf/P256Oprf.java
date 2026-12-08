@@ -33,9 +33,9 @@ public final class P256Oprf {
     public static final int SCALAR_BYTES = 32;
     public static final int EVALUATION_REQUEST_BYTES = 2 + ELEMENT_BYTES;
     public static final int EVALUATION_BYTES = 2 + ELEMENT_BYTES + 1;
-    private static final byte MODE_OPRF = 0x00;
+    static final byte MODE_OPRF = 0x00;
 
-    private static final X9ECParameters PARAMS = CustomNamedCurves.getByName("secp256r1");
+    static final X9ECParameters PARAMS = CustomNamedCurves.getByName("secp256r1");
     static final ECCurve CURVE = PARAMS.getCurve();
     static final BigInteger N = PARAMS.getN();
     private static final BigInteger P = CURVE.getField().getCharacteristic();
@@ -50,7 +50,7 @@ public final class P256Oprf {
     static final byte[] HASH_TO_GROUP_DST = concat(ascii("HashToGroup-"), CONTEXT);
     private static final byte[] FINALIZE = ascii("Finalize");
 
-    private static final SecureRandom RANDOM = new SecureRandom();
+    static final SecureRandom RANDOM = new SecureRandom();
 
     private P256Oprf() { }
 
@@ -78,8 +78,21 @@ public final class P256Oprf {
     }
 
     private static String fingerprint(BigInteger k) {
-        byte[] pub = PARAMS.getG().multiply(k).normalize().getEncoded(true);
-        return java.util.HexFormat.of().formatHex(sha256(concat(ascii("token-broker oprf key fingerprint v1|"), pub)));
+        return fingerprintOfPublicKey(PARAMS.getG().multiply(k).normalize().getEncoded(true));
+    }
+
+    /**
+     * The same fingerprint computed from a public key (compressed k*G). With threshold keys the registry only knows the
+     * group public key, and gets the same fingerprint as a broker holding the whole k, so an existing registry carries over.
+     */
+    public static String fingerprintOfPublicKey(byte[] compressedPublicKey) {
+        return java.util.HexFormat.of().formatHex(sha256(concat(ascii("token-broker oprf key fingerprint v1|"), compressedPublicKey)));
+    }
+
+    /** Compressed public key k*G (33 bytes) of a private key. */
+    public static byte[] publicKey(byte[] privateKey) {
+        if (!isValidPrivateKey(privateKey)) throw new IllegalArgumentException("Not a valid P-256 private key.");
+        return PARAMS.getG().multiply(new BigInteger(1, privateKey)).normalize().getEncoded(true);
     }
 
     // ---------------------------------------------------------------- broker side
@@ -109,6 +122,16 @@ public final class P256Oprf {
             writeList(out, evaluated);
             out[EVALUATION_BYTES - 1] = MODE_OPRF;
             return out;
+        }
+
+        /** Compressed public key of this key (for a key share: its public share). */
+        public byte[] publicKey() {
+            return PARAMS.getG().multiply(key).normalize().getEncoded(true);
+        }
+
+        /** Proof that {@code evaluation} was computed from {@code request} with this key; see {@link ThresholdOprf#prove}. */
+        public byte[] prove(byte[] request, byte[] evaluation) {
+            return ThresholdOprf.prove(key, request, evaluation);
         }
     }
 
@@ -206,7 +229,7 @@ public final class P256Oprf {
 
     // ---------------------------------------------------------------- encoding
 
-    private static ECPoint decodeList(byte[] bytes, int expectedLength) {
+    static ECPoint decodeList(byte[] bytes, int expectedLength) {
         if (bytes == null || bytes.length != expectedLength || bytes[0] != 0 || bytes[1] != 1) {
             throw new IllegalArgumentException("Expected exactly one element.");
         }
@@ -220,7 +243,7 @@ public final class P256Oprf {
         return point;
     }
 
-    private static void writeList(byte[] out, ECPoint point) {
+    static void writeList(byte[] out, ECPoint point) {
         out[0] = 0;
         out[1] = 1;
         System.arraycopy(point.getEncoded(true), 0, out, 2, ELEMENT_BYTES);
@@ -240,11 +263,11 @@ public final class P256Oprf {
         }
     }
 
-    private static byte[] ascii(String s) {
+    static byte[] ascii(String s) {
         return s.getBytes(StandardCharsets.US_ASCII);
     }
 
-    private static byte[] concat(byte[]... parts) {
+    static byte[] concat(byte[]... parts) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         for (byte[] p : parts) out.writeBytes(p);
         return out.toByteArray();

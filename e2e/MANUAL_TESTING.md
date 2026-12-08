@@ -6,6 +6,8 @@ Every command and result below was run on 2026-12-07 (Windows 11, Git Bash, JDK 
 
 **Why not curl?** Every service requires a client certificate. Git Bash's curl on Windows uses Schannel, which cannot complete the client-certificate handshake with these services (`SEC_E_INTERNAL_ERROR` or `SEC_E_ALGORITHM_MISMATCH`). The `c` helper therefore calls `e2e/Call.java`: the same idea as curl, using Java's TLS. On Linux or macOS, `curl --cert e2e/work/pki/client-module.pem --key e2e/work/pki/client-module.key --cacert e2e/work/pki/ca.pem` works too.
 
+**Threshold mode** (the OPRF key split among the banks' share services, any 2 of 3): start with `e2e/run-e2e.sh --threshold --keep` and follow [THRESHOLD_TESTING.md](THRESHOLD_TESTING.md) instead.
+
 ---
 
 ## 1. Start everything
@@ -197,4 +199,4 @@ docker rm -f e2e-bao e2e-pg
 Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Where-Object { $_.CommandLine -like '*Tokenization*' -and $_.CommandLine -notlike '*jdks*' } | ForEach-Object { Stop-Process -Id $_.ProcessId }
 ```
 
-Not covered by hand either: the real Central and the SMS/OTP relay, which are still to be built (`../ARCHITECTURE.md` §7).
+Not covered by hand either: the real Central, whose changes are still to be made (`../ARCHITECTURE.md` §7). SMS/OTP sending is handled by each bank's existing production SMS system and is out of scope.

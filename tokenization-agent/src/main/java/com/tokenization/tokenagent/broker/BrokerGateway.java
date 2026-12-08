@@ -5,6 +5,7 @@ import com.tokenization.tokenagent.config.OutboundTls;
 import com.tokenization.tokenagent.token.PiType;
 import com.tokenization.tokenagent.token.TokenErrors.UpstreamException;
 import com.tokenization.tokenbroker.client.BrokerClient;
+import com.tokenization.tokenbroker.client.ShareDirectory;
 import com.tokenization.tokenbroker.error.ApiException;
 import com.tokenization.tokenbroker.types.IdentifierTypes;
 import org.slf4j.Logger;
@@ -12,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import javax.net.ssl.SSLContext;
+import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.Set;
 
@@ -46,10 +48,31 @@ public class BrokerGateway {
             }
         }
         SSLContext ssl = OutboundTls.context(cfg.tls());
-        this.client = ssl == null ? new BrokerClient(cfg.url(), cfg.apiKey(), brokerTypes)
-                : new BrokerClient(cfg.url(), cfg.apiKey(), brokerTypes, ssl);
         this.types = cfg.types().isEmpty() ? Set.of() : EnumSet.copyOf(cfg.types());
-        log.info("Cross-bank matching on for {} via {}", this.types, cfg.url());
+        if (cfg.threshold()) {
+            // Threshold OPRF: the key is split among the banks' share services; BROKER_URL is the token registry (no key).
+            ShareDirectory shares;
+            try {
+                shares = ShareDirectory.load(Path.of(cfg.sharesFile()));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("agent.broker.shares-file (BROKER_SHARES_FILE): " + e.getMessage(), e);
+            }
+            for (ShareDirectory.Member m : shares.members()) OutboundTls.requireSecureUrl("share service " + m.bank(), m.url());
+            try {
+                this.client = BrokerClient.threshold(cfg.url(), cfg.apiKey(), brokerTypes, shares, cfg.shareApiKeyMap(), ssl);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("BROKER_SHARE_API_KEYS: " + e.getMessage(), e);
+            }
+            this.client.onWarning(log::warn);
+            log.info("Cross-bank matching on for {}: threshold OPRF, any {} of {} share services ({}), key fingerprint {}, registry {}",
+                    this.types, shares.threshold(), shares.members().size(),
+                    String.join(", ", shares.members().stream().map(ShareDirectory.Member::bank).toList()),
+                    shares.fingerprint().substring(0, 16), cfg.url());
+        } else {
+            this.client = ssl == null ? new BrokerClient(cfg.url(), cfg.apiKey(), brokerTypes)
+                    : new BrokerClient(cfg.url(), cfg.apiKey(), brokerTypes, ssl);
+            log.info("Cross-bank matching on for {} via {}", this.types, cfg.url());
+        }
     }
 
     public boolean handles(PiType type) {

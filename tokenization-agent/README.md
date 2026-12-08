@@ -63,4 +63,3 @@ Every tokenize/reveal is written to `audit_log`, which holds tokens only, never 
   - run central with `pki-enabled: N` behind mTLS, or
   - add PKI decrypt/re-encrypt in the agent (clientâ†’agent and agentâ†’central).
 - **Existing customers**: central's DB already holds real mobile and account numbers. Run a one-time migration that tokenizes those columns through `/agent/tokenize`; otherwise existing customers will appear as new customers.
-- **Outbound calls from central that need real PI** (SMS/OTP, CBS account calls) will now carry tokens. Route them through a bank-side service that calls `/agent/reveal` with purpose `OTP`/`SMS`/`CBS_POSTING`. You can do this by changing the SMS/CBS base URL in central's config to point at a small bank-side relay.
