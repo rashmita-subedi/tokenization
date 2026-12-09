@@ -72,25 +72,27 @@ public class RemoteVaultStore implements PiStore {
     }
 
     @Override
-    public Optional<String> lookup(PiType type, String value) {
+    public Optional<Stored> lookup(PiType type, String value) {
         Answer a = post("/v1/lookup", body("type", type.name(), "value", value), cfg.apiKey(), null);
-        if (a.status() == 200) return Optional.of(a.body().path("token").asText());
+        if (a.status() == 200) return Optional.of(new Stored(a.body().path("token").asText(), globalId(a.body())));
         if (a.status() == 404) return Optional.empty();
         throw failure("lookup", a);
     }
 
     @Override
-    public StoreResult store(PiType type, String value, String suppliedToken) {
+    public StoreResult store(PiType type, String value, String globalId) {
         ObjectNode req = body("type", type.name(), "value", value);
-        if (suppliedToken != null) req.put("token", suppliedToken);
+        if (globalId != null) req.put("globalId", globalId);
         Answer a = post("/v1/tokens", req, cfg.apiKey(), null);
-        if (a.status() == 200 || a.status() == 201) return new StoreResult(a.body().path("token").asText(), a.status() == 201);
-        if (a.status() == 409 && "VALUE_HAS_OTHER_TOKEN".equals(a.reason())) {
-            // stored a moment ago by a concurrent request, or under a bank-local token not yet backfilled: keep that token
-            return lookup(type, value).map(t -> new StoreResult(t, false)).orElseThrow(() -> failure("store", a));
+        if (a.status() == 200 || a.status() == 201) return new StoreResult(a.body().path("token").asText(), a.status() == 201, globalId(a.body()));
+        if (a.status() == 409 && ("VALUE_HAS_OTHER_GLOBAL_ID".equals(a.reason()) || "GLOBAL_ID_IN_USE".equals(a.reason()))) {
+            throw new TokenInUseException("global id conflict in the bank vault: " + a.reason());
         }
-        if (a.status() == 409 && "TOKEN_IN_USE".equals(a.reason())) throw new TokenInUseException("token already belongs to another value");
         throw failure("store", a);
+    }
+
+    private static String globalId(JsonNode body) {
+        return body.hasNonNull("globalId") ? body.get("globalId").asText() : null;
     }
 
     @Override
@@ -139,15 +141,6 @@ public class RemoteVaultStore implements PiStore {
     @Override
     public String revealForBackfill(String token) {
         return reveal(token, cfg.backfillPurpose(), "backfill");
-    }
-
-    @Override
-    public boolean retoken(String token, String newToken, String actor) {
-        Answer a = post("/v1/admin/retoken", body("token", token, "newToken", newToken), adminKey(), actor);
-        if (a.status() == 200) return a.body().path("changed").asBoolean();
-        if (a.status() == 409 && "TOKEN_IN_USE".equals(a.reason())) throw new TokenInUseException("newToken already belongs to another value");
-        if (a.status() == 404 || a.status() == 410) throw new TokenNotFoundException(token);
-        throw failure("retoken", a);
     }
 
     // ------------------------------------------------------------------ HTTP

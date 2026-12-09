@@ -65,11 +65,20 @@ public class ProductionGuard {
             p.add("cross-bank matching is off: set BROKER_ENABLED=true with BROKER_URL and BROKER_API_KEY");
         } else {
             if (!OutboundTls.isHttps(broker.url())) p.add("BROKER_URL must be https://");
+            if (!broker.threshold() && !broker.allowSingleBroker()) {
+                p.add("one broker would hold the whole OPRF key: whoever runs it (with the registry) could recover every mobile number by "
+                        + "brute force. Set BROKER_SHARES_FILE (threshold mode: the key is shared among the banks, the registry at BROKER_URL "
+                        + "holds none), or BROKER_ALLOW_SINGLE=true only for a broker run by a neutral party, never by Central");
+            }
             if (broker.threshold()) {
                 try {
                     ShareDirectory shares = ShareDirectory.load(Path.of(broker.sharesFile()));
                     shares.members().stream().filter(m -> !OutboundTls.isHttps(m.url()))
                             .forEach(m -> p.add("share service " + m.bank() + " in BROKER_SHARES_FILE must be https://"));
+                    String registryHost = host(broker.url());
+                    shares.members().stream().filter(m -> registryHost != null && !isLoopback(registryHost) && registryHost.equalsIgnoreCase(host(m.url())))
+                            .forEach(m -> p.add("share service " + m.bank() + " runs on the registry's host " + registryHost
+                                    + ": the registry's operator must not run a share service (it would hold a key share and the registry)"));
                 } catch (IllegalArgumentException e) {
                     p.add("BROKER_SHARES_FILE: " + e.getMessage());
                 }
@@ -85,5 +94,20 @@ public class ProductionGuard {
                 .filter(c -> c.keySha256() != null && DEV_KEY_HASHES.contains(c.keySha256().toLowerCase(Locale.ROOT)))
                 .forEach(c -> p.add("agent.clients '" + c.id() + "' uses a published development key: configure your own keys"));
         return p;
+    }
+
+    /** Test set-ups run everything on one machine; real deployments never use loopback addresses between organisations. */
+    private static boolean isLoopback(String host) {
+        return host.equals("localhost") || host.startsWith("127.") || host.equals("[::1]") || host.equals("::1");
+    }
+
+    /** Host of a URL, lower case; null when there is none. */
+    private static String host(String url) {
+        try {
+            String h = url == null ? null : java.net.URI.create(url.trim()).getHost();
+            return h == null ? null : h.toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

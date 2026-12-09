@@ -5,6 +5,15 @@ localhost, development keys), so you can send requests and look inside its stora
 in production mode (TLS, client certificates, OpenBao, PostgreSQL, two banks). Part 6 is the threshold variant. Part 7 is
 a checklist for the trust decision.
 
+**Everything automatically, in one command** (build, all unit tests, both end-to-end modes, one summary):
+
+```powershell
+C:\Users\User\projects\Tokenization\run-all.ps1            # or ./run-all.sh in Git Bash; --help for options
+```
+
+It ends with `ALL STAGES PASSED` (exit code 0); logs go to `run-all-logs\<date-time>\`. If a module's jar is in use
+by a service you started by hand, it builds a copy in `.build\` and leaves your running services alone.
+
 **Every command is for Windows PowerShell 5.1** (the normal "Windows PowerShell" window). Every one was run that way on
 2026-12-08 (Windows 11, JDK 21, Docker 29). Tokens and keys differ on every run; the **shape** of each answer and the HTTP
 status must match.
@@ -110,7 +119,7 @@ Stop: Ctrl+C in window A.
 
 ## 2. Token broker alone (`token-broker-java`, port 8095)
 
-**What it must do:** never see a mobile number (only a blinded curve point and a match token); give the same global token
+**What it must do:** never see a mobile number (only a blinded curve point and a match token); give the same global customer ID
 to every bank for the same match token; authenticate each bank; rate-limit per bank; store no PI.
 
 **Window A:**
@@ -321,7 +330,7 @@ It is a shell script; PowerShell runs it through Git's `bash.exe` (`$BASH`, set 
 
 **First, the automated proof** (about 3 minutes):
 ```powershell
-Set-Location $ROOT; & $BASH e2e/run-e2e.sh          # ends with: END-TO-END: ALL PASSED   (24 checks)
+Set-Location $ROOT; & $BASH e2e/run-e2e.sh          # ends with: END-TO-END: ALL PASSED   (28 checks; --threshold: 42)
 ```
 
 **Then by hand. Window 1:**
@@ -337,10 +346,10 @@ from an unknown CA) or `-As none` (no certificate) changes who is calling.
 
 | # | What | Command | Pass when |
 |---|---|---|---|
-| 5.1 | One person, two banks | `c "$SCB/v4/customer/registration" (reg 9841234567)`<br>`c "$NIC/v4/customer/registration" (reg '+977 984-123-4567')`<br>`(c "$CENTRAL/__received") -join '' \| Select-String '"customerNumber":"[0-9]*"' -AllMatches \| ForEach-Object { $_.Matches.Value }` | both `[HTTP 200]` showing the real number; Central got **two identical tokens** |
+| 5.1 | One person, two banks | `c "$SCB/v4/customer/registration" (reg 9841234567)`<br>`c "$NIC/v4/customer/registration" (reg '+977 984-123-4567')`<br>`(c "$CENTRAL/__received") -join '' \| Select-String '"customerNumber":"[0-9]*"' -AllMatches \| ForEach-Object { $_.Matches.Value }` | both `[HTTP 200]` showing the real number; Central got **two different** `customerNumber` tokens (one per bank); list `"globalCustomerId":"[0-9]*"` the same way: **the same ID twice** |
 | 5.2 | Central never sees the number | `((c "$CENTRAL/__received") -join '' \| Select-String 9841234567 -AllMatches).Matches.Count` | `0` |
-| 5.3 | Different person | `c "$SCB/v4/customer/registration" (reg 9847654321)`, then the 5.1 listing | the last token is **different** |
-| 5.4 | Both agents agree | `c "$SCB/agent/tokenize" '{"type":"MOBILE","value":"9841234567"}' -H "Authorization: Bearer $AGENT_TOKENIZE_KEY"`, same with `$NIC` | same `{"token":…}` at both |
+| 5.3 | Different person | `c "$SCB/v4/customer/registration" (reg 9847654321)`, then the 5.1 listing | the last `globalCustomerId` is **different** |
+| 5.4 | Both agents agree | `c "$SCB/agent/tokenize" '{"type":"MOBILE","value":"9841234567"}' -H "Authorization: Bearer $AGENT_TOKENIZE_KEY"`, same with `$NIC` | different `token` (bank tokens), the **same** `globalCustomerId` at both |
 | 5.5 | Reveal rules | `c "$SCB/agent/reveal" '{"token":"<T>","purpose":"OTP"}' -H "Authorization: Bearer $AGENT_REVEAL_KEY", 'X-Actor: otp-sender'` | the real number; with `$AGENT_TOKENIZE_KEY` `[HTTP 403]`; without `X-Actor` `[HTTP 400]` |
 | 5.6 | No / unknown certificate | `c "$SCB/agent/tokenize" '{}' -As none`, `c "$SCB/agent/tokenize" '{}' -As rogue`, `c "$VAULT_SCB/v1/lookup" '{}' -As none`, `c "$BROKER/oprf/evaluate" '{}' -As none` | `[TLS REFUSED] … bad_certificate` |
 | 5.7 | Stolen broker key | `c "$BROKER/oprf/evaluate" '{}' -H "Authorization: Bearer $BROKER_KEY_SCB"` | `[HTTP 401]`: SCB's key only works with SCB's certificate |
@@ -349,14 +358,14 @@ from an unknown CA) or `-As none` (no certificate) changes who is calling.
 | 5.10 | Audit chain intact | `c "$VAULT_SCB/v1/admin/audit/verify" -H "Authorization: Bearer $VAULT_ADMIN_KEY_SCB" -As agent-scb` | `{"valid":true,…}` |
 | 5.11 | Broker holds no PI | `sqlite3 -readonly -header "$WORK/broker/data/registry.db" "select token, issued_by from token_registry"` | tokens and bank codes only |
 
-**5.12 Backfill** (a NIC customer stored before cross-bank matching, under a bank-local token, moves to the global token):
+**5.12 Backfill** (a NIC customer stored before cross-bank matching keeps its bank token and gets its global customer ID):
 ```powershell
 c "$VAULT_NIC/v1/tokens" '{"type":"MOBILE","value":"9849999999","token":"9600000123"}' -H "Authorization: Bearer $VAULT_AGENT_KEY_NIC" -As agent-nic
 bashrun 'env $NIC_ENV java -jar "$AGENT_JAR" backfill --out="$WORK/nic-mapping.csv" "${AGENT_ARGS[@]}" 2>&1 | grep -vE "^\s*$|INFO|WARN"; cat "$WORK/nic-mapping.csv"'
 c "$SCB/agent/tokenize" '{"type":"MOBILE","value":"9849999999"}' -H "Authorization: Bearer $AGENT_TOKENIZE_KEY"
 c "$NIC/agent/tokenize" '{"type":"MOBILE","value":"9849999999"}' -H "Authorization: Bearer $AGENT_TOKENIZE_KEY"
 ```
-Pass: `Moved: 1`, the file holds `9600000123,<global token>`, and both banks now answer that global token.
+Pass: `Assigned: 1`, the file holds `9600000123,<global customer ID>`; NIC still answers `token` `9600000123`, and both banks answer the same `globalCustomerId`.
 
 **5.13 Unsafe start-up refused** (each prints its reason and exits):
 ```powershell
@@ -384,11 +393,12 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'bash.exe','java.exe'
 
 ## 6. Threshold mode (no single service holds the OPRF key)
 
-The key is split among three share services (SCB, NIC, B3); any 2 of 3 answers are combined by the agent. The registry
-holds no key.
+The three banks generate the key with a distributed key generation (DKG): each ends up with only its own share, and the
+whole key never exists anywhere. Any 2 of the 3 share services' answers are combined by the agent. The registry holds no
+key.
 
 ```powershell
-Set-Location $ROOT; & $BASH e2e/run-e2e.sh --threshold          # automated: END-TO-END: ALL PASSED  (36 checks)
+Set-Location $ROOT; & $BASH e2e/run-e2e.sh --threshold          # automated: END-TO-END: ALL PASSED
 Set-Location $ROOT; & $BASH e2e/run-e2e.sh --threshold --keep   # window 1, for the steps below
 ```
 **Window 2:** `Load-E2e` (97 values), then:
@@ -397,7 +407,7 @@ Set-Location $ROOT; & $BASH e2e/run-e2e.sh --threshold --keep   # window 1, for 
 number, against the real share services and registry, and prints every value: the normalised number, the curve point P,
 the secret r, the blinded B = r × P, the exact request body sent (only B), each share's answer kᵢ × B with its proof
 check, the combination of any 2 answers, the unblinded match token, the same steps as NIC with its own r′, the
-registry's global token, and a tampered answer being refused.
+registry's global customer ID, and a tampered answer being refused.
 ```powershell
 Oprf-Walkthrough '+977 984-123-4567'
 c "$SCB/agent/tokenize" '{"type":"MOBILE","value":"9841234567"}' -H "Authorization: Bearer $AGENT_TOKENIZE_KEY"
@@ -411,8 +421,9 @@ the share and registry logs mention the number `0` times; a share service's audi
 
 | # | What | Command | Pass when |
 |---|---|---|---|
-| 6.1 | The key ceremony | `Get-Content "$WORK/logs/split-key.log"`; `Get-Content $SHARES_FILE` | `shares.json` has `threshold: 2`, the group public key and one public share per bank: **no secrets** |
-| 6.2 | Whole key destroyed | `docker exec -e BAO_ADDR=https://127.0.0.1:8200 -e BAO_CACERT=$BAO_CA -e BAO_TOKEN=root e2e-bao bao kv list secret/` | `token-broker-share-b3`, `-nic`, `-scb`, and **no** `token-broker` |
+| 6.1 | The key ceremony (DKG) | `Get-Content "$WORK/logs/dkg.log"`; `Get-ChildItem "$WORK/ceremony"`; `Get-Content $SHARES_FILE` | every bank ran keys, round1-3; the folder holds only public, signed files; `shares.json` has `threshold: 2`, the group public key and one public share per bank: **no secrets** |
+| 6.1a | Audit the ceremony | `java -jar "$ROOT	oken-broker-java	arget	oken-broker.jar" dkg finish "--dir=$WORK/ceremony"` | `matches the ceremony transcript` and the same key fingerprint as `$KEY_FINGERPRINT` |
+| 6.2 | No whole key anywhere | `docker exec -e BAO_ADDR=https://127.0.0.1:8200 -e BAO_CACERT=$BAO_CA -e BAO_TOKEN=root e2e-bao bao kv list secret/` | `token-broker-share-b3`, `-nic`, `-scb`, and **no** `token-broker` |
 | 6.3 | Who runs in which mode | `c "$REGISTRY/health"`; `c "$SHARE_NIC/health" -As agent-scb` | `"mode":"registry"`; `"mode":"share","shareIndex":2` |
 | 6.4 | Same person, two banks | 5.1 and 5.2 again | two identical tokens; the number count is `0` |
 | 6.5 | One share down | `bashrun 'kill $SHARE_PID_B3'`; `c "$SCB/v4/customer/registration" (reg 9861000001) \| Select-Object -Last 1` | `[HTTP 200]` (SCB + NIC are 2 of 3) |

@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  * Manual walkthrough of the blinded (threshold) OPRF against a running "run-e2e.sh --threshold --keep" system. Does exactly
  * what a bank's agent does for a new mobile number, printing every intermediate value:
  *   normalise -> HashToCurve P -> blind B = r*P -> send only B -> share services answer k_i*B + proof -> verify proofs
- *   -> combine any 2 -> unblind -> match token -> registry token.
+ *   -> combine any 2 -> unblind -> match token -> the registry's global customer ID.
  * Then repeats it as the second bank with its own random r, and shows a tampered answer being caught.
  *
  *   java -cp <token-broker classes + cp.txt> OprfWalkthrough.java <workdir> "<mobile as typed>"
@@ -64,7 +64,7 @@ public class OprfWalkthrough {
         say("Match token SCB = " + scb.matchToken);
         say("Match token NIC = " + nic.matchToken + "   -> " + (scb.matchToken.equals(nic.matchToken) ? "SAME" : "DIFFERENT (problem!)"));
 
-        title("STEP 10  The registry turns the match token into the global token (it holds NO key)");
+        title("STEP 10  The registry turns the match token into the global customer ID (it holds NO key)");
         String issued = post(env("REGISTRY") + "/token/issue", env("BROKER_KEY_SCB"), "SCB",
                 "{\"type\":\"MOBILE\",\"matchToken\":\"" + scb.matchToken + "\"}");
         say("Registry answer for SCB: " + issued);

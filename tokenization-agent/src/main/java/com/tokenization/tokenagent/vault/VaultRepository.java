@@ -18,11 +18,11 @@ import java.util.Optional;
 @ConditionalOnProperty(name = "agent.vault.mode", havingValue = "embedded", matchIfMissing = true)
 public class VaultRepository {
 
-    public record VaultEntry(String token, PiType type, String matchKey, byte[] iv, byte[] ciphertext, int keyVersion) {}
+    public record VaultEntry(String token, PiType type, String matchKey, byte[] iv, byte[] ciphertext, int keyVersion, String globalId) {}
 
     private static final RowMapper<VaultEntry> MAPPER = (rs, i) -> new VaultEntry(
             rs.getString("token"), PiType.valueOf(rs.getString("pi_type")), rs.getString("match_key"),
-            rs.getBytes("iv"), rs.getBytes("ciphertext"), rs.getInt("key_version"));
+            rs.getBytes("iv"), rs.getBytes("ciphertext"), rs.getInt("key_version"), rs.getString("global_id"));
 
     private final NamedParameterJdbcTemplate jdbc;
 
@@ -54,12 +54,12 @@ public class VaultRepository {
     /** Throws DuplicateKeyException if the token or (type, match_key) already exists. */
     public void insert(VaultEntry e) {
         jdbc.update("""
-                INSERT INTO pi_vault (token, pi_type, match_key, iv, ciphertext, key_version, created_at)
-                VALUES (:token, :type, :match, :iv, :ct, :ver, :at)""",
+                INSERT INTO pi_vault (token, pi_type, match_key, iv, ciphertext, key_version, created_at, global_id)
+                VALUES (:token, :type, :match, :iv, :ct, :ver, :at, :gid)""",
                 new MapSqlParameterSource()
                         .addValue("token", e.token()).addValue("type", e.type().name())
                         .addValue("match", e.matchKey()).addValue("iv", e.iv()).addValue("ct", e.ciphertext())
-                        .addValue("ver", e.keyVersion()).addValue("at", Timestamp.from(Instant.now())));
+                        .addValue("ver", e.keyVersion()).addValue("at", Timestamp.from(Instant.now())).addValue("gid", e.globalId()));
     }
 
     /** Used by re-encryption after a key rotation. */
@@ -74,10 +74,14 @@ public class VaultRepository {
                 new MapSqlParameterSource().addValue("t", type.name()).addValue("a", after == null ? "" : after), String.class);
     }
 
-    /** Backfill: the row keeps its ciphertext (the embedded store does not bind it to the token). Returns rows changed. */
-    public int retoken(String token, String newToken) {
-        return jdbc.update("UPDATE pi_vault SET token = :n WHERE token = :t",
-                new MapSqlParameterSource().addValue("n", newToken).addValue("t", token));
+    public Optional<VaultEntry> findByGlobalId(String globalId) {
+        return jdbc.query("SELECT * FROM pi_vault WHERE global_id = :g", new MapSqlParameterSource("g", globalId), MAPPER).stream().findFirst();
+    }
+
+    /** Gives a row its global customer ID if it has none. Throws DuplicateKeyException if another row holds it. */
+    public int setGlobalId(String token, String globalId) {
+        return jdbc.update("UPDATE pi_vault SET global_id = :g WHERE token = :t AND global_id IS NULL",
+                new MapSqlParameterSource().addValue("g", globalId).addValue("t", token));
     }
 
     public List<VaultEntry> findOlderThanVersion(PiType type, int version, int limit) {

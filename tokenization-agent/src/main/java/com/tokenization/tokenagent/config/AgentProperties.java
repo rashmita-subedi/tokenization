@@ -21,8 +21,9 @@ import java.util.TreeMap;
  *       (see {@code ops.ProductionGuard}).</li>
  *   <li>{@code clients}: who may call {@code /agent/**}, by API key (only the key's SHA-256 is configured) and role.</li>
  *   <li>{@code vault}: {@code embedded} (H2 next to the agent, development only) or {@code remote} (bank-vault).</li>
- *   <li>{@code broker}: cross-bank matching. When enabled, new values of {@code broker.types} get the broker's global
- *       token instead of a bank-local random one, so every bank sends the same token to central for the same person.</li>
+ *   <li>{@code broker}: cross-bank matching. When enabled, a value of {@code broker.types} (MOBILE) also gets the
+ *       registry's global customer ID, the same at every bank for the same person. Central receives it in its own
+ *       field ({@code globalCustomerId}) beside the bank token in {@code customerNumber}.</li>
  * </ul>
  */
 @ConfigurationProperties(prefix = "agent")
@@ -81,24 +82,34 @@ public record AgentProperties(@DefaultValue("false") boolean production,
     }
 
     /**
-     * @param types     PI types that get the broker's global token (the broker must define a type of the same name)
+     * @param types     PI types that get a cross-bank global customer ID (the broker must define a type of the same name)
      * @param typesFile the broker's identifier-type file; blank = the copy bundled with the client library
      * @param sharesFile   threshold mode: the share directory (BROKER_SHARES_FILE). Then {@code url}/{@code apiKey} are the
      *                     token registry's, and the OPRF is computed by the banks' share services listed in the file.
+     * @param allowSingleBroker production only: accept one broker holding the whole key (BROKER_ALLOW_SINGLE). Off by
+     *                    default, because whoever runs that broker holds the key AND the registry and could recover every
+     *                    number by brute force. Only for a broker run by a neutral party that is neither Central nor a bank.
      * @param shareApiKeys threshold mode: this bank's API key at each share service, "SCB=tbk_…,NIC=tbk_…" (BROKER_SHARE_API_KEYS)
      */
     public record Broker(@DefaultValue("false") boolean enabled, String url, String apiKey,
                          @DefaultValue("MOBILE") Set<PiType> types, String typesFile, TlsFiles tls,
-                         String sharesFile, String shareApiKeys) {
+                         String sharesFile, String shareApiKeys, @DefaultValue("false") boolean allowSingleBroker,
+                         @DefaultValue("globalCustomerId") String globalIdField,
+                         @DefaultValue("customerNumber") Set<String> globalIdSources) {
 
         @ConstructorBinding
         public Broker { }
 
         public Broker(boolean enabled, String url, String apiKey, Set<PiType> types, String typesFile, TlsFiles tls) {
-            this(enabled, url, apiKey, types, typesFile, tls, null, null);
+            this(enabled, url, apiKey, types, typesFile, tls, null, null, false, "globalCustomerId", Set.of("customerNumber"));
         }
 
         public boolean threshold() { return !isBlank(sharesFile); }
+
+        /** True when {@code field} is one whose global customer ID is sent beside it (case-insensitive). */
+        public boolean isGlobalIdSource(String field) {
+            return globalIdSources != null && globalIdSources.stream().anyMatch(s -> s.equalsIgnoreCase(field));
+        }
 
         /** BROKER_SHARE_API_KEYS parsed: bank code → API key. */
         public Map<String, String> shareApiKeyMap() {

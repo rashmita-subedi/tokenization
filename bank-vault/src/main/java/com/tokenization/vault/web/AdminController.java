@@ -93,9 +93,10 @@ public class AdminController {
     public record RetokenRequest(String token, String newToken) {}
 
     /**
-     * Cross-bank backfill: moves a stored value from its bank-local token to the broker's global token.
+     * Moves a stored value to a new token (operator re-keying). Not used by the cross-bank backfill, which keeps bank
+     * tokens and attaches the global customer ID instead.
      * 200 {changed:true} when moved, {changed:false} when it already had that token; 409 TOKEN_IN_USE when another value
-     * holds newToken. Central must apply the same old → new change (the agent's backfill command writes the mapping file).
+     * holds newToken. Central must apply the same old → new change to customerNumber.
      */
     @PostMapping("/retoken")
     public Map<String, Object> retoken(HttpServletRequest http, @RequestBody RetokenRequest body) {

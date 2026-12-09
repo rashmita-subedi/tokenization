@@ -8,13 +8,13 @@ Java 21 / Spring Boot 3.4 port of `token-broker` (Node). Same design, same API, 
 Bank agent (real mobile, BrokerClient) ──blinded point──►  TOKEN BROKER  (neutral, separate from Central)
   own vault, own keys                       mTLS/API key      secret OPRF key, token registry (no PII)
         │                                                              │
-        │◄─────────────────── global token (same for every bank) ──────┘
+        │◄─────────────────── global customer ID (same for every bank) ──────┘
         ▼
   stores token + AES-GCM(mobile) in ITS OWN vault ──► Central receives the token only and matches on it
 ```
 
 * **Broker**: applies a secret key to a *blinded* value (RFC 9497 OPRF, P256-SHA256), so it never sees the number. It keeps one random token per match token. It holds no PII and no bank vault key.
-* **BrokerClient**: plain Java class used inside each bank's tokenization agent. It blinds the real value, calls the broker, unblinds and returns the global token. The number never leaves the bank.
+* **BrokerClient**: plain Java class used inside each bank's tokenization agent. It blinds the real value, calls the broker, unblinds and returns the global customer ID. The number never leaves the bank.
 * **Central**: unchanged apart from matching on the token across banks.
 
 ## Compatibility with the Node broker

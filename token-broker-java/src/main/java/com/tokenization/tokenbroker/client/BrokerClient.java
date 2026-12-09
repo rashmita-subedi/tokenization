@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
- * Bank-side client: turns a real value into the global token using the blinded exchange with the broker.
+ * Bank-side client: turns a real value into the global customer ID using the blinded exchange with the broker.
  * The real value never leaves the bank: only a blinded curve point and a match token are sent.
  *
  * <p>Two set-ups, same result for the same key:
@@ -41,7 +41,7 @@ import java.util.function.Consumer;
  *   <li><b>threshold</b> ({@link #threshold}): the key is split among the banks' share services listed in a
  *       {@link ShareDirectory}. The client sends the same blinded point to all of them in parallel, checks each answer's
  *       proof against the published public share, combines the first t valid answers into k·B, and asks the registry
- *       (which holds no key) for the global token. Fewer than t valid answers: 503, nothing is issued.</li>
+ *       (which holds no key) for the global customer ID. Fewer than t valid answers: 503, nothing is issued.</li>
  * </ul>
  *
  * <p>No Spring dependency on purpose: the Java tokenization agent calls this class directly.
@@ -130,7 +130,7 @@ public class BrokerClient {
         return shares != null;
     }
 
-    /** Validates (strictly, no silent fixing), blinds, evaluates at the broker, unblinds and asks for the global token. */
+    /** Validates (strictly, no silent fixing), blinds, evaluates at the broker, unblinds and asks for the global customer ID. */
     public GlobalToken globalToken(String typeName, String value) {
         IdentifierType type = types.require(typeName);
         if (!type.accepts(value)) throw ApiException.invalid("value", type.message());   // the value is never echoed

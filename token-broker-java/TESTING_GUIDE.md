@@ -528,7 +528,7 @@ Expected: one `PASS` line per check, and last `END-TO-END: ALL PASSED`. Logs are
 
 **9.3 By hand:** `e2e/run-e2e.sh --keep` starts the same system, runs no checks and keeps it running until Ctrl+C. Send each request yourself by following `../e2e/MANUAL_TESTING.md`.
 
-**9.4 Threshold OPRF:** `e2e/run-e2e.sh --threshold` splits the broker key into 3 bank shares (any 2 needed) with `split-key` and destroys the whole key. It then runs three share services (`BROKER_MODE=share`) and a token registry that holds no key (`BROKER_MODE=registry`) in place of the single broker. It runs every check above, plus: the registry loaded no key and is bound to the same fingerprint as before the split; with one share service down registration still works; with two down a new customer gets 503 and a known one still works; a wrong share refuses to start. Add `--keep` to test it by hand with `../e2e/THRESHOLD_TESTING.md`. The unit-level tests are `ThresholdOprfTest` and `ThresholdBrokerTest`.
+**9.4 Threshold OPRF:** `e2e/run-e2e.sh --threshold` has the three banks generate the key shares with a distributed key generation (`dkg`, any 2 needed): the whole key never exists. It then runs three share services (`BROKER_MODE=share`) and a token registry that holds no key (`BROKER_MODE=registry`) in place of the single broker. It runs every check above, plus: the registry loaded no key and is bound to the fingerprint the ceremony produced; anyone can re-verify the ceremony from its public files; the ceremony folder holds no secret; with one share service down registration still works; with two down a new customer gets 503 and a known one still works; a wrong share refuses to start. Add `--keep` to test it by hand with `../e2e/THRESHOLD_TESTING.md`. The unit-level tests are `ThresholdOprfTest`, `ThresholdBrokerTest`, `DkgTest` and `DkgCommandTest` (the last plays cheating banks). `split-key` remains for migrating an existing single-broker key without changing tokens.
 
 What it checks:
 
@@ -536,7 +536,7 @@ What it checks:
 * A different person gets a different token. `/agent/tokenize` gives the same token. No API key gives 401. Reveal for OTP works, and the client module's key may not reveal (403).
 * The agent, the bank vault and the broker refuse a caller with no client certificate or one from an unknown CA.
 * The validation proxy stops an invalid mobile (400, nothing reaches Central) and passes a valid one through to the same token.
-* Backfill: a NIC customer stored under a bank-local token is moved to the global token, and the mapping file records it.
+* Backfill: a NIC customer stored under a bank-local token is moved to the global customer ID, and the mapping file records it.
 * The production guards refuse unsafe bank vault and validation proxy configurations.
 
 Not covered: the real Central (`customer-be`), whose changes are still to be made (`../ARCHITECTURE.md` §7, step 8). SMS/OTP sending is handled by each bank's existing production SMS system and is out of scope. Once Central has its changes, point the agents' Central URL at a test Central instead of `FakeCentral` and run the same checks.

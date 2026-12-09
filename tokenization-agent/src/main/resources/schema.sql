@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS pi_vault (
     ciphertext   VARBINARY(4096) NOT NULL,
     key_version  INT             NOT NULL,
     created_at   TIMESTAMP       NOT NULL,
+    global_id    VARCHAR(64),                 -- cross-bank global customer ID (NULL: none yet)
+    CONSTRAINT uq_pi_vault_global UNIQUE (global_id),
     CONSTRAINT uq_pi_vault_match UNIQUE (pi_type, match_key)
 );
 

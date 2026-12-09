@@ -6,7 +6,7 @@ Every command and result below was run on 2026-12-07 (Windows 11, Git Bash, JDK 
 
 **Why not curl?** Every service requires a client certificate. Git Bash's curl on Windows uses Schannel, which cannot complete the client-certificate handshake with these services (`SEC_E_INTERNAL_ERROR` or `SEC_E_ALGORITHM_MISMATCH`). The `c` helper therefore calls `e2e/Call.java`: the same idea as curl, using Java's TLS. On Linux or macOS, `curl --cert e2e/work/pki/client-module.pem --key e2e/work/pki/client-module.key --cacert e2e/work/pki/ca.pem` works too.
 
-**Threshold mode** (the OPRF key split among the banks' share services, any 2 of 3): start with `e2e/run-e2e.sh --threshold --keep` and follow [THRESHOLD_TESTING.md](THRESHOLD_TESTING.md) instead.
+**Threshold mode** (the banks generate the OPRF key shares by DKG, one per share service, any 2 of 3 needed): start with `e2e/run-e2e.sh --threshold --keep` and follow [THRESHOLD_TESTING.md](THRESHOLD_TESTING.md) instead.
 
 ---
 
@@ -56,7 +56,7 @@ c "$CENTRAL/__received"
 
 Expected:
 * Both registrations: `[HTTP 200]`, and the body shows `"customerNumber":"9841234567"` (the bank's client gets the real number back).
-* `__received` (everything the Central stand-in was sent) shows the **same** 10-digit `customerNumber` twice, such as `9837128470`, and never `9841234567`. Names, account and email arrive as tokens (`TKN…`, `TK…`, `…@token.invalid`).
+* `__received` (everything the Central stand-in was sent) shows two **different** 10-digit `customerNumber` values (each bank's own token) and the **same** `globalCustomerId` twice, such as `9837128470`, and never `9841234567`. Names, account and email arrive as tokens (`TKN…`, `TK…`, `…@token.invalid`).
 
 Note the token. The examples below use `T=9837128470`; set yours:
 
@@ -122,7 +122,7 @@ AS=agent-scb c "$VAULT_SCB/v1/admin/stats"        "Authorization: Bearer $VAULT_
 AS=agent-scb c "$VAULT_SCB/v1/admin/audit/verify" "Authorization: Bearer $VAULT_ADMIN_KEY_SCB"   # {"valid":true,...}
 ```
 
-**Broker registry:** match token → global token, and which bank asked first. It holds no mobile numbers. Needs `sqlite3`; read-only, so it is safe while the broker runs.
+**Broker registry:** match token → global customer ID, and which bank asked first. It holds no mobile numbers. Needs `sqlite3`; read-only, so it is safe while the broker runs.
 
 ```bash
 sqlite3 -readonly -header "$WORK/broker/data/registry.db" 'select * from token_registry'
@@ -130,7 +130,7 @@ sqlite3 -readonly -header "$WORK/broker/data/registry.db" 'select * from token_r
 
 ---
 
-## 7. Backfill: an existing customer moves to the global token
+## 7. Backfill: an existing customer moves to the global customer ID
 
 This is what happens to customers a bank stored before cross-bank matching was turned on. First store one in NIC's vault under a bank-local token, as the old agent did:
 
@@ -146,7 +146,7 @@ env $NIC_ENV java -jar "$AGENT_JAR" backfill --out="$WORK/nic-mapping.csv" "${AG
 cat "$WORK/nic-mapping.csv"
 ```
 
-Expected: `Moved: 1`, and the file has `9600000123,<global token>`. Both banks now give that global token:
+Expected: `Assigned: 1`, and the file has `9600000123,<global customer ID>`. NIC keeps the token `9600000123`; both banks now give the same `globalCustomerId`:
 
 ```bash
 c "$SCB/agent/tokenize" '{"type":"MOBILE","value":"9849999999"}' "Authorization: Bearer $AGENT_TOKENIZE_KEY"

@@ -66,7 +66,11 @@ public class AgentController {
         if (errors.isEmpty()) validator.validate(type, req.value(), req.bankCode()).ifPresent(msg -> errors.add(new FieldError("value", null, msg)));
         if (!errors.isEmpty()) return ResponseEntity.badRequest().body(ServerResponses.validation(errors));
         log.debug("tokenize {} for {}", type, client.id());
-        return ResponseEntity.ok(Map.of("token", tokens.tokenize(type, req.value())));
+        TokenizationService.Tokenized t = tokens.tokenize(type, req.value());
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("token", t.token());
+        if (t.globalId() != null) out.put("globalCustomerId", t.globalId());
+        return ResponseEntity.ok(out);
     }
 
     @PostMapping("/reveal")

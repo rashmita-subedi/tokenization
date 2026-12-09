@@ -257,6 +257,48 @@ class VaultApiTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE token = ? AND action = 'REVEAL' AND actor = 'officer-7'", Integer.class, token)).isEqualTo(1);
     }
 
+    private MvcResult storeWithGlobal(String value, String globalId) throws Exception {
+        return call(post("/v1/tokens"), TOKENIZER, "{\"type\":\"MOBILE\",\"value\":\"" + value + "\",\"globalId\":\"" + globalId + "\"}", null);
+    }
+
+    @Test
+    void globalCustomerIdIsKeptBesideTheBankTokenAndNeverChanges() throws Exception {
+        String mobile = uniqueMobile(), global = unusedMobileToken();
+        MvcResult first = storeWithGlobal(mobile, global);
+        assertThat(first.getResponse().getStatus()).isEqualTo(201);
+        String token = body(first).get("token").asText();
+        assertThat(token).as("the bank token is its own random token, not the global id").isNotEqualTo(global).matches("^9[6-8][0-9]{8}$");
+        assertThat(body(first).get("globalId").asText()).isEqualTo(global);
+
+        JsonNode looked = body(call(post("/v1/lookup"), TOKENIZER, "{\"type\":\"MOBILE\",\"value\":\"+977 " + mobile + "\"}", null));
+        assertThat(looked.get("token").asText()).isEqualTo(token);
+        assertThat(looked.get("globalId").asText()).isEqualTo(global);
+
+        assertThat(storeWithGlobal(mobile, global).getResponse().getStatus()).as("same again: idempotent").isEqualTo(200);
+        MvcResult other = storeWithGlobal(mobile, unusedMobileToken());
+        assertThat(other.getResponse().getStatus()).isEqualTo(409);
+        assertThat(body(other).get("reason").asText()).isEqualTo("VALUE_HAS_OTHER_GLOBAL_ID");
+        MvcResult taken = storeWithGlobal(uniqueMobile(), global);
+        assertThat(body(taken).get("reason").asText()).as("one person per global id within a bank").isEqualTo("GLOBAL_ID_IN_USE");
+        assertThat(storeWithGlobal(uniqueMobile(), "TKABCDEFGHIJKLMN").getResponse().getStatus()).isEqualTo(400);
+
+        // erasure removes the global id too: it links the person across banks
+        call(post("/v1/admin/purge"), ADMIN, "{\"token\":\"" + token + "\",\"reason\":\"customer request\"}", null);
+        assertThat(jdbc.queryForObject("SELECT global_id FROM pi_vault WHERE token = ?", String.class, token)).isNull();
+    }
+
+    @Test
+    void aValueStoredWithoutAGlobalIdGetsItLaterOnce() throws Exception {
+        String mobile = uniqueMobile(), global = unusedMobileToken();
+        String token = store("MOBILE", mobile);
+        assertThat(body(call(post("/v1/lookup"), TOKENIZER, "{\"type\":\"MOBILE\",\"value\":\"" + mobile + "\"}", null)).has("globalId")).isFalse();
+        MvcResult attached = storeWithGlobal(mobile, global);
+        assertThat(attached.getResponse().getStatus()).isEqualTo(200);
+        assertThat(body(attached).get("token").asText()).as("the bank token does not change").isEqualTo(token);
+        assertThat(body(attached).get("globalId").asText()).isEqualTo(global);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE token = ? AND action = 'GLOBAL_ID'", Integer.class, token)).isEqualTo(1);
+    }
+
     private static String unusedMobileToken() {
         return "97" + String.format("%08d", Math.abs(UUID.randomUUID().getLeastSignificantBits()) % 100_000_000);
     }

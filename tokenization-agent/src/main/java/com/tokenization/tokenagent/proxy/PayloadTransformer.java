@@ -47,16 +47,47 @@ public class PayloadTransformer {
 
     private void collect(JsonNode node, String path, String bankCode, List<ServerResponses.FieldError> errors, List<Runnable> out) {
         if (node instanceof ObjectNode obj) {
+            String gidField = props.broker().globalIdField();
+            String callerGid = fieldNamed(obj, gidField);          // what the caller sent under the global-id name, if anything
+            boolean[] hasSource = {false};
             obj.properties().forEach(entry -> {
                 String field = entry.getKey();
+                if (field.equals(callerGid)) return;                 // decided below: never taken from the caller
                 String fieldPath = path.isEmpty() ? field : path + "." + field;
                 PiType type = props.piTypeOf(field);
-                if (type != null) piValue(type, entry.getValue(), fieldPath, bankCode, errors, out, v -> obj.set(field, v));
+                java.util.function.Consumer<String> onGlobal = null;
+                if (type != null && props.broker().isGlobalIdSource(field) && isScalar(entry.getValue())) {
+                    hasSource[0] = true;
+                    // the agent's own value replaces the caller's; with no global id (broker off) the field is dropped
+                    onGlobal = gid -> {
+                        if (callerGid != null) obj.remove(callerGid);
+                        if (gid != null) obj.put(gidField, gid);
+                    };
+                }
+                if (type != null) piValue(type, entry.getValue(), fieldPath, bankCode, errors, out, v -> obj.set(field, v), onGlobal);
                 else collect(entry.getValue(), fieldPath, bankCode, errors, out);
             });
+            if (callerGid != null && !hasSource[0]) {
+                errors.add(new ServerResponses.FieldError(path.isEmpty() ? callerGid : path + "." + callerGid, null,
+                        gidField + " is set by the tokenization agent, from the customerNumber in the same object"));
+            }
         } else if (node instanceof ArrayNode arr) {
             for (int i = 0; i < arr.size(); i++) collect(arr.get(i), path + "[" + i + "]", bankCode, errors, out);
         }
+    }
+
+    private static boolean isScalar(JsonNode v) {
+        return v != null && (v.isTextual() || v.isNumber()) && !v.asText().isBlank();
+    }
+
+    /** The object's own key equal to {@code name} ignoring case, or null. */
+    private static String fieldNamed(ObjectNode obj, String name) {
+        if (name == null || name.isBlank()) return null;
+        for (java.util.Iterator<String> it = obj.fieldNames(); it.hasNext(); ) {
+            String k = it.next();
+            if (k.equalsIgnoreCase(name)) return k;
+        }
+        return null;
     }
 
     /**
@@ -65,18 +96,23 @@ public class PayloadTransformer {
      * an object's own fields are judged by their own names, and true/false is invalid. null and blank are left alone.
      */
     private void piValue(PiType type, JsonNode value, String path, String bankCode, List<ServerResponses.FieldError> errors,
-                         List<Runnable> out, java.util.function.Consumer<JsonNode> replace) {
+                         List<Runnable> out, java.util.function.Consumer<JsonNode> replace,
+                         java.util.function.Consumer<String> onGlobal) {
         if (value == null || value.isNull()) return;
         if (value.isTextual() || value.isNumber()) {
             String raw = value.isIntegralNumber() ? value.bigIntegerValue().toString() : value.asText();
             if (raw.isBlank()) return;
             validator.validate(type, raw, bankCode).ifPresentOrElse(
                     msg -> errors.add(new ServerResponses.FieldError(path, raw, msg)),
-                    () -> out.add(() -> replace.accept(new TextNode(tokens.tokenize(type, raw)))));
+                    () -> out.add(() -> {
+                        TokenizationService.Tokenized t = tokens.tokenize(type, raw);
+                        replace.accept(new TextNode(t.token()));
+                        if (onGlobal != null) onGlobal.accept(t.globalId());
+                    }));
         } else if (value instanceof ArrayNode arr) {
             for (int i = 0; i < arr.size(); i++) {
                 int index = i;
-                piValue(type, arr.get(i), path + "[" + i + "]", bankCode, errors, out, v -> arr.set(index, v));
+                piValue(type, arr.get(i), path + "[" + i + "]", bankCode, errors, out, v -> arr.set(index, v), null);
             }
         } else if (value instanceof ObjectNode) {
             collect(value, path, bankCode, errors, out);
@@ -110,14 +146,18 @@ public class PayloadTransformer {
             validator.validate(type, raw, bankCode).ifPresentOrElse(
                     msg -> errors.add(new ServerResponses.FieldError(names[index], raw, msg)),
                     () -> replacements.add(() -> pairs[index] = pairs[index].substring(0, pairs[index].indexOf('=') + 1)
-                            + java.net.URLEncoder.encode(tokens.tokenize(type, raw), java.nio.charset.StandardCharsets.UTF_8)));
+                            + java.net.URLEncoder.encode(tokens.tokenize(type, raw).token(), java.nio.charset.StandardCharsets.UTF_8)));
         }
         if (!errors.isEmpty()) return new QueryResult(null, errors);
         replacements.forEach(Runnable::run);
         return new QueryResult(String.join("&", pairs), List.of());
     }
 
-    /** Replaces any known token in the response (whole values, or embedded in text) with the real value. */
+    /**
+     * Replaces any known token in the response (whole values, or embedded in text) with the real value. The global
+     * customer ID field is never touched: it is not a token of this bank, and an ID that happened to equal another
+     * customer's bank token must not be revealed as that customer's number.
+     */
     public void reveal(JsonNode root, String actor) {
         Set<String> candidates = new HashSet<>();
         gatherCandidates(root, candidates);
@@ -133,14 +173,22 @@ public class PayloadTransformer {
             if (TokenGenerator.MOBILE_TOKEN.matcher(s).matches()) out.add(s);
             Matcher m = TokenGenerator.EMBEDDED_TOKEN.matcher(s);
             while (m.find()) out.add(m.group(1));
+        } else if (node instanceof ObjectNode obj) {
+            obj.properties().forEach(e -> { if (!isGlobalIdField(e.getKey())) gatherCandidates(e.getValue(), out); });
         } else if (node.isContainerNode()) {
             node.forEach(child -> gatherCandidates(child, out));
         }
     }
 
+    private boolean isGlobalIdField(String name) {
+        String g = props.broker().globalIdField();
+        return g != null && !g.isBlank() && g.equalsIgnoreCase(name);
+    }
+
     private void replace(JsonNode node, Map<String, String> real) {
         if (node instanceof ObjectNode obj) {
             obj.properties().forEach(e -> {
+                if (isGlobalIdField(e.getKey())) return;
                 if (e.getValue().isTextual()) e.setValue(new TextNode(substitute(e.getValue().asText(), real)));
                 else replace(e.getValue(), real);
             });

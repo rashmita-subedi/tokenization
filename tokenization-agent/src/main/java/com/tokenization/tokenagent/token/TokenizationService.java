@@ -27,19 +27,26 @@ public class TokenizationService {
         this.props = props;
     }
 
+    /** A value's bank token (sent to central in place of the value) and its cross-bank global customer ID, or null. */
+    public record Tokenized(String token, String globalId) { }
+
     /**
-     * Returns the stable token for a value: the same person/number always gets the same token, so central can keep using
-     * it as an identifier. A value already stored keeps its token (no broker call). A new value of a type the broker
-     * handles gets the broker's global token, so every bank sends the same token for the same person; other types get a
-     * random bank-local token.
+     * Returns the stable bank token for a value: the same value always gets the same random token at this bank. For a
+     * type the broker handles (MOBILE), it also returns the global customer ID: the token registry's random ID, the
+     * same at every bank for the same person, obtained through the blinded threshold exchange. A value already stored
+     * with its global customer ID needs no broker call; one stored before cross-bank matching gets it now.
      *
      * @throws TokenErrors.UpstreamException when the vault or the broker cannot do its part: nothing is forwarded then
      */
-    public String tokenize(PiType type, String value) {
-        Optional<String> existing = store.lookup(type, value);
-        if (existing.isPresent()) return existing.get();
-        String global = broker.handles(type) ? broker.globalToken(type, type.normalize(value)) : null;
-        return store.store(type, value, global).token();
+    public Tokenized tokenize(PiType type, String value) {
+        Optional<PiStore.Stored> existing = store.lookup(type, value);
+        boolean wantsGlobal = broker.handles(type);
+        if (existing.isPresent() && (!wantsGlobal || existing.get().globalId() != null)) {
+            return new Tokenized(existing.get().token(), existing.get().globalId());
+        }
+        String global = wantsGlobal ? broker.globalCustomerId(type, type.normalize(value)) : null;
+        PiStore.StoreResult r = store.store(type, value, global);
+        return new Tokenized(r.token(), r.globalId());
     }
 
     /** Policy-checked reveal for bank-side services (OTP/SMS sender, support view, reporting). */

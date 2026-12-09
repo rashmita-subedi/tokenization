@@ -13,13 +13,16 @@ public final class FakeCentral implements AutoCloseable {
 
     private final HttpServer server;
     public final List<String> received = new CopyOnWriteArrayList<>();
+    /** When set, central answers with this body instead of echoing the request. */
+    public volatile String reply;
 
     public FakeCentral() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", ex -> {
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             received.add(body);
-            byte[] resp = ("{\"statusCode\":200,\"message\":\"ok\",\"data\":" + (body.isEmpty() ? "null" : body) + "}")
+            String fixed = reply;
+            byte[] resp = (fixed != null ? fixed : "{\"statusCode\":200,\"message\":\"ok\",\"data\":" + (body.isEmpty() ? "null" : body) + "}")
                     .getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, resp.length);

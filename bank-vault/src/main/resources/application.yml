@@ -76,7 +76,7 @@ vault:
     CLIENT_RESPONSE:
       types: [MOBILE, ACCOUNT, NAME, EMAIL, TEXT]
       clients: [agent]
-    # One-off migration of bank-local MOBILE tokens to the broker's global tokens (agent "backfill" command).
+    # The agent's "backfill" command: gives MOBILE values stored before cross-bank matching their global customer ID.
     BACKFILL:
       types: [MOBILE]
       clients: [agent]

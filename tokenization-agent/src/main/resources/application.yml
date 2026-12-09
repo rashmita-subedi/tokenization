@@ -125,7 +125,7 @@ agent:
       trust-store: ${VAULT_TLS_TRUSTSTORE:}    # the vault's CA (PEM or PKCS#12); blank = JVM default CAs
       trust-store-password: ${VAULT_TLS_TRUSTSTORE_PASSWORD:}
 
-  # Cross-bank matching through the token broker. New values of these types get the broker's global token.
+  # Cross-bank matching through the token broker. Values of these types also get the registry's global customer ID.
   broker:
     enabled: ${BROKER_ENABLED:false}
     url: ${BROKER_URL:}                        # threshold mode: the token registry (BROKER_MODE=registry, holds no key)
@@ -133,6 +133,12 @@ agent:
     # Threshold OPRF: the key is split among the banks' share services. Blank = one broker holding the whole key.
     shares-file: ${BROKER_SHARES_FILE:}        # the share directory (public), the same file at every bank
     share-api-keys: ${BROKER_SHARE_API_KEYS:}  # this bank's key at each share service: SCB=tbk_…,NIC=tbk_…,B3=tbk_…
+    # Production requires threshold mode. true = accept one broker holding the whole key (only a neutral operator, never Central).
+    allow-single-broker: ${BROKER_ALLOW_SINGLE:false}
+    # The global customer ID goes to central in its own field, beside the bank token of these fields (same JSON object).
+    # A caller can never set it: any value it sends is replaced, or refused when there is no source field beside it.
+    global-id-field: ${BROKER_GLOBAL_ID_FIELD:globalCustomerId}
+    global-id-sources: [customerNumber]
     types: [MOBILE]
     types-file: ${BROKER_TYPES_FILE:}          # blank = the broker's bundled config/types.json
     tls:

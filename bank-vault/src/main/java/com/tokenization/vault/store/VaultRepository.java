@@ -21,7 +21,7 @@ public class VaultRepository {
 
     /** A purged row has no matchKey, iv, ciphertext or keyVersion (a database constraint enforces this). */
     public record Row(String token, PiType type, String matchKey, byte[] iv, byte[] ciphertext, Integer keyVersion,
-                      Status status, Instant createdAt, Instant retentionUntil) {}
+                      Status status, Instant createdAt, Instant retentionUntil, String globalId) {}
 
     private static final RowMapper<Row> MAPPER = (rs, i) -> {
         OffsetDateTime created = rs.getObject("created_at", OffsetDateTime.class);
@@ -29,7 +29,7 @@ public class VaultRepository {
         int version = rs.getInt("key_version");
         return new Row(rs.getString("token"), PiType.valueOf(rs.getString("pi_type")), rs.getString("match_key"),
                 rs.getBytes("iv"), rs.getBytes("ciphertext"), rs.wasNull() ? null : version,
-                Status.valueOf(rs.getString("status")), created.toInstant(), retention == null ? null : retention.toInstant());
+                Status.valueOf(rs.getString("status")), created.toInstant(), retention == null ? null : retention.toInstant(), rs.getString("global_id"));
     };
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -47,6 +47,16 @@ public class VaultRepository {
                 new MapSqlParameterSource().addValue("t", type.name()).addValue("m", matchKey), MAPPER).stream().findFirst();
     }
 
+    public Optional<Row> findByGlobalId(String globalId) {
+        return jdbc.query("SELECT * FROM pi_vault WHERE global_id = :g", new MapSqlParameterSource("g", globalId), MAPPER).stream().findFirst();
+    }
+
+    /** Gives an active row its global customer ID, only if it has none yet. Returns rows changed. */
+    public int setGlobalId(String token, String globalId) {
+        return jdbc.update("UPDATE pi_vault SET global_id = :g WHERE token = :t AND status = 'ACTIVE' AND global_id IS NULL",
+                new MapSqlParameterSource().addValue("g", globalId).addValue("t", token));
+    }
+
     public Optional<Row> findByToken(String token) {
         return jdbc.query("SELECT * FROM pi_vault WHERE token = :t", new MapSqlParameterSource("t", token), MAPPER).stream().findFirst();
     }
@@ -60,12 +70,12 @@ public class VaultRepository {
     /** Throws DuplicateKeyException when the token, or (type, match_key), already exists. */
     public void insert(Row r) {
         jdbc.update("""
-                INSERT INTO pi_vault (token, pi_type, match_key, iv, ciphertext, key_version, status, created_at, retention_until)
-                VALUES (:token, :type, :match, :iv, :ct, :ver, 'ACTIVE', :at, :ret)""",
+                INSERT INTO pi_vault (token, pi_type, match_key, iv, ciphertext, key_version, status, created_at, retention_until, global_id)
+                VALUES (:token, :type, :match, :iv, :ct, :ver, 'ACTIVE', :at, :ret, :gid)""",
                 new MapSqlParameterSource()
                         .addValue("token", r.token()).addValue("type", r.type().name()).addValue("match", r.matchKey())
                         .addValue("iv", r.iv()).addValue("ct", r.ciphertext()).addValue("ver", r.keyVersion())
-                        .addValue("at", utc(r.createdAt())).addValue("ret", utc(r.retentionUntil())));
+                        .addValue("at", utc(r.createdAt())).addValue("ret", utc(r.retentionUntil())).addValue("gid", r.globalId()));
     }
 
     /** Re-encryption. The version guard means a row that somebody else already moved is left alone. Returns rows changed. */
@@ -77,10 +87,10 @@ public class VaultRepository {
                         .addValue("t", token).addValue("old", expectedOldVersion));
     }
 
-    /** Erasure: keeps the token as a tombstone and removes the ciphertext AND the match key. */
+    /** Erasure: keeps the token as a tombstone and removes the ciphertext, the match key AND the global customer ID (both link the person). */
     public int purge(String token, Instant at) {
         return jdbc.update("""
-                UPDATE pi_vault SET status = 'PURGED', match_key = NULL, iv = NULL, ciphertext = NULL, key_version = NULL, purged_at = :at
+                UPDATE pi_vault SET status = 'PURGED', match_key = NULL, global_id = NULL, iv = NULL, ciphertext = NULL, key_version = NULL, purged_at = :at
                 WHERE token = :t AND status = 'ACTIVE'""",
                 new MapSqlParameterSource().addValue("t", token).addValue("at", utc(at)));
     }

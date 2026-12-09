@@ -86,6 +86,13 @@ public final class Agent implements AutoCloseable {
         return r.body().get("token").asText();
     }
 
+    /** The global customer ID /agent/tokenize returns for a value, or null. */
+    public String globalId(String type, String value) throws Exception {
+        Reply r = post("/agent/tokenize", Map.of("type", type, "value", value), Map.of("Authorization", "Bearer " + TOKENIZE_KEY));
+        if (r.status() != 200) throw new AssertionError("tokenize: " + r.status() + " " + r.raw());
+        return r.body().hasNonNull("globalCustomerId") ? r.body().get("globalCustomerId").asText() : null;
+    }
+
     @Override
     public void close() {
         ctx.close();

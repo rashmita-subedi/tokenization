@@ -83,7 +83,7 @@ public class BrokerGateway {
      * @param normalizedValue the value in the agent's canonical form ({@link PiType#normalize}), already validated
      * @throws UpstreamException 503 when the broker is busy or unreachable, 502 for an integration fault
      */
-    public String globalToken(PiType type, String normalizedValue) {
+    public String globalCustomerId(PiType type, String normalizedValue) {
         try {
             return client.globalToken(type.name(), normalizedValue).token();
         } catch (ApiException e) {

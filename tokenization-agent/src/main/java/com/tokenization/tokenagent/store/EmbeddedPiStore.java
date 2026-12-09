@@ -42,35 +42,46 @@ public class EmbeddedPiStore implements PiStore {
     }
 
     @Override
-    public Optional<String> lookup(PiType type, String value) {
-        return vault.findByMatchKey(type, crypto.matchKey(type, type.normalize(value))).map(VaultEntry::token);
+    public Optional<Stored> lookup(PiType type, String value) {
+        return vault.findByMatchKey(type, crypto.matchKey(type, type.normalize(value))).map(e -> new Stored(e.token(), e.globalId()));
     }
 
     @Override
-    public StoreResult store(PiType type, String value, String suppliedToken) {
+    public StoreResult store(PiType type, String value, String globalId) {
         String matchKey = crypto.matchKey(type, type.normalize(value));
         Optional<VaultEntry> existing = vault.findByMatchKey(type, matchKey);
-        if (existing.isPresent()) return new StoreResult(existing.get().token(), false);
+        if (existing.isPresent()) return reuse(existing.get(), globalId);
+        if (globalId != null && vault.findByGlobalId(globalId).isPresent()) throw new TokenInUseException("global id already belongs to another value");
 
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-            String token = suppliedToken != null ? suppliedToken : generator.generate(type);
-            if (vault.tokenExists(token)) {
-                if (suppliedToken != null) throw new TokenInUseException("token already belongs to another value");
-                continue;
-            }
+            String token = generator.generate(type);
+            if (vault.tokenExists(token)) continue;
             CryptoService.Encrypted enc = crypto.encrypt(type, value);
             try {
-                vault.insert(new VaultEntry(token, type, matchKey, enc.iv(), enc.ciphertext(), enc.keyVersion()));
-                audit.record("TOKENIZE", type, token, null, "agent", "OK", suppliedToken != null ? "broker token" : "new token");
-                return new StoreResult(token, true);
+                vault.insert(new VaultEntry(token, type, matchKey, enc.iv(), enc.ciphertext(), enc.keyVersion(), globalId));
+                audit.record("TOKENIZE", type, token, null, "agent", "OK", globalId != null ? "new token, global id " + globalId : "new token");
+                return new StoreResult(token, true, globalId);
             } catch (DuplicateKeyException race) {
-                // a concurrent request stored the same value (reuse it), or took this token (retry / refuse)
+                // a concurrent request stored the same value (reuse it), took this token (retry) or this global id (refuse)
                 Optional<VaultEntry> winner = vault.findByMatchKey(type, matchKey);
-                if (winner.isPresent()) return new StoreResult(winner.get().token(), false);
-                if (suppliedToken != null) throw new TokenInUseException("token already belongs to another value");
+                if (winner.isPresent()) return reuse(winner.get(), globalId);
+                if (globalId != null && vault.findByGlobalId(globalId).isPresent()) throw new TokenInUseException("global id already belongs to another value");
             }
         }
         throw new IllegalStateException("Could not allocate a unique " + type + " token");
+    }
+
+    private StoreResult reuse(VaultEntry e, String globalId) {
+        if (globalId == null || globalId.equals(e.globalId())) return new StoreResult(e.token(), false, e.globalId());
+        if (e.globalId() != null) throw new TokenInUseException("this value already has a different global id");
+        if (vault.findByGlobalId(globalId).isPresent()) throw new TokenInUseException("global id already belongs to another value");
+        try {
+            vault.setGlobalId(e.token(), globalId);
+        } catch (DuplicateKeyException race) {
+            throw new TokenInUseException("global id already belongs to another value");
+        }
+        audit.record("GLOBAL_ID", e.type(), e.token(), null, "agent", "OK", "global id " + globalId);
+        return new StoreResult(e.token(), false, globalId);
     }
 
     @Override
@@ -120,23 +131,6 @@ public class EmbeddedPiStore implements PiStore {
     @Override
     public String revealForBackfill(String token) {
         return reveal(token, "BACKFILL", "backfill");
-    }
-
-    @Override
-    public boolean retoken(String token, String newToken, String actor) {
-        if (token.equals(newToken)) return false;
-        if (vault.findByToken(token).isEmpty()) {
-            if (vault.tokenExists(newToken)) return false;     // already moved
-            throw new TokenNotFoundException(token);
-        }
-        if (vault.tokenExists(newToken)) throw new TokenInUseException("newToken already belongs to another value");
-        try {
-            if (vault.retoken(token, newToken) == 0) return false;
-        } catch (DuplicateKeyException race) {
-            throw new TokenInUseException("newToken already belongs to another value");
-        }
-        audit.record("RETOKEN", null, newToken, null, actor, "OK", "from " + token);
-        return true;
     }
 
     private String decrypt(VaultEntry e) {

@@ -35,6 +35,7 @@ public final class FakeVault implements AutoCloseable {
     private final SecureRandom random = new SecureRandom();
     private final TreeMap<String, Entry> byToken = new TreeMap<>();
     private final Map<String, String> byValue = new LinkedHashMap<>();   // type|normalized -> token
+    private final Map<String, String> globalIds = new LinkedHashMap<>(); // token -> global customer ID
     public final Set<String> purposes = Set.of("CLIENT_RESPONSE", "BACKFILL", "OTP", "SUPPORT_VIEW");
     public final List<String> reveals = new CopyOnWriteArrayList<>();      // "purpose actor token"
     public volatile boolean down;
@@ -53,6 +54,11 @@ public final class FakeVault implements AutoCloseable {
 
     public String url() {
         return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    /** The global customer ID stored with a bank token, or null. */
+    public synchronized String globalIdOf(String token) {
+        return globalIds.get(token);
     }
 
     public synchronized int size() {
@@ -80,20 +86,27 @@ public final class FakeVault implements AutoCloseable {
         if (path.equals("/v1/lookup")) {
             String t = byValue.get(key(req));
             if (t == null) reply(ex, 404, Map.of("reason", "NOT_STORED"));
-            else reply(ex, 200, Map.of("token", t));
+            else reply(ex, 200, withGlobal(Map.of("token", t), t));
         } else if (path.equals("/v1/tokens")) {
             PiType type = PiType.valueOf(req.path("type").asText());
-            String supplied = req.hasNonNull("token") ? req.get("token").asText() : null;
+            String gid = req.hasNonNull("globalId") ? req.get("globalId").asText() : null;
             String existing = byValue.get(key(req));
-            if (existing != null) {
-                if (supplied != null && !supplied.equals(existing)) reply(ex, 409, Map.of("reason", "VALUE_HAS_OTHER_TOKEN"));
-                else reply(ex, 200, Map.of("token", existing, "created", false));
+            if (gid != null && globalIds.containsValue(gid) && (existing == null || !gid.equals(globalIds.get(existing)))) {
+                reply(ex, 409, Map.of("reason", existing != null && globalIds.get(existing) != null ? "VALUE_HAS_OTHER_GLOBAL_ID" : "GLOBAL_ID_IN_USE"));
                 return;
             }
-            if (supplied != null && byToken.containsKey(supplied)) { reply(ex, 409, Map.of("reason", "TOKEN_IN_USE")); return; }
-            String token = supplied != null ? supplied : "9" + (char) ('6' + random.nextInt(3)) + String.format("%08d", random.nextInt(100_000_000));
+            if (existing != null) {
+                String had = globalIds.get(existing);
+                if (gid != null && had != null && !gid.equals(had)) { reply(ex, 409, Map.of("reason", "VALUE_HAS_OTHER_GLOBAL_ID")); return; }
+                if (gid != null) globalIds.put(existing, gid);
+                reply(ex, 200, withGlobal(Map.of("token", existing, "created", false), existing));
+                return;
+            }
+            String token;
+            do token = "9" + (char) ('6' + random.nextInt(3)) + String.format("%08d", random.nextInt(100_000_000)); while (byToken.containsKey(token));
             preload(type, req.path("value").asText(), token);
-            reply(ex, 201, Map.of("token", token, "created", true));
+            if (gid != null) globalIds.put(token, gid);
+            reply(ex, 201, withGlobal(Map.of("token", token, "created", true), token));
         } else if (path.equals("/v1/reveal")) {
             if (actor == null) { reply(ex, 400, Map.of("reason", "X-Actor")); return; }
             String purpose = req.path("purpose").asText();
@@ -124,22 +137,15 @@ public final class FakeVault implements AutoCloseable {
                 if (e.getValue().type() == type) out.add(e.getKey());
             }
             reply(ex, 200, Map.of("tokens", out));
-        } else if (path.equals("/v1/admin/retoken")) {
-            String from = req.path("token").asText(), to = req.path("newToken").asText();
-            Entry e = byToken.get(from);
-            if (e == null) {
-                if (byToken.containsKey(to)) reply(ex, 200, Map.of("changed", false));
-                else reply(ex, 404, Map.of("reason", "TOKEN_NOT_FOUND"));
-                return;
-            }
-            if (from.equals(to)) { reply(ex, 200, Map.of("changed", false)); return; }
-            if (byToken.containsKey(to)) { reply(ex, 409, Map.of("reason", "TOKEN_IN_USE")); return; }
-            byToken.remove(from);
-            preload(e.type(), e.value(), to);
-            reply(ex, 200, Map.of("token", from, "newToken", to, "changed", true));
         } else {
             reply(ex, 404, Map.of("reason", "NO_SUCH_PATH"));
         }
+    }
+
+    private Map<String, Object> withGlobal(Map<String, Object> m, String token) {
+        Map<String, Object> out = new LinkedHashMap<>(m);
+        if (globalIds.get(token) != null) out.put("globalId", globalIds.get(token));
+        return out;
     }
 
     private static String key(JsonNode req) {

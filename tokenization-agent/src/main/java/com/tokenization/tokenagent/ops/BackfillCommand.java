@@ -15,7 +15,7 @@ import java.util.Locale;
  * {@code java -jar tokenization-agent.jar backfill --out=mapping.csv [--type=MOBILE] [--dry-run] [spring options]}
  *
  * <p>Uses the agent's normal configuration (VAULT_*, BROKER_*), plus VAULT_ADMIN_API_KEY in remote mode.
- * Exit code 0 when every value is on its global token, 1 when some could not be moved (run it again), 2 for usage errors.
+ * Exit code 0 when every value has its global customer ID, 1 on a conflict or an error (safe to re-run), 2 for usage errors.
  */
 public final class BackfillCommand {
 
@@ -44,23 +44,23 @@ public final class BackfillCommand {
         springArgs.add("--spring.main.banner-mode=off");
         try (ConfigurableApplicationContext ctx = new SpringApplicationBuilder(TokenizationAgentApplication.class)
                 .web(WebApplicationType.NONE).run(springArgs.toArray(String[]::new))) {
-            System.out.println((dryRun ? "Dry run: counting " : "Moving ") + type + " values to the broker's global tokens");
+            System.out.println((dryRun ? "Dry run: counting " : "Assigning global customer IDs to ") + type + " values stored without one");
             Backfill.Summary s = ctx.getBean(Backfill.class).run(type, out, dryRun, System.out);
             System.out.println();
             System.out.println("Scanned:                 " + s.scanned());
-            System.out.println("Already on global token: " + s.alreadyGlobal());
-            if (dryRun) System.out.println("Would move:              " + s.wouldMove());
-            else System.out.println("Moved:                   " + s.moved() + "  (appended to " + out.toAbsolutePath() + ")");
+            System.out.println("Already had one:         " + s.alreadyGlobal());
+            if (dryRun) System.out.println("Would assign:            " + s.wouldAssign());
+            else System.out.println("Assigned:                " + s.assigned() + "  (appended to " + out.toAbsolutePath() + ")");
             if (s.gone() > 0) System.out.println("Erased while running:    " + s.gone());
             if (!s.complete()) {
-                System.out.println("Not moved (token busy):  " + s.conflicts().size() + "  -> run the backfill again");
+                System.out.println("Conflicts:               " + s.conflicts().size() + "  (global ID held by another value at this bank: investigate " + s.conflicts() + ")");
                 return 1;
             }
-            if (!dryRun) System.out.println("Done. Apply the mapping file to central, in file order, before re-opening traffic.");
+            if (!dryRun) System.out.println("Done. Central sets globalCustomerId = global_customer_id WHERE customerNumber = bank_token, for each line.");
             return 0;
         } catch (RuntimeException e) {
             System.err.println("Backfill stopped: " + e.getMessage());
-            System.err.println("It is safe to run it again; moves already made are in the mapping file and the vault audit.");
+            System.err.println("It is safe to run it again; IDs already assigned are in the mapping file and the vault audit.");
             return 1;
         }
     }

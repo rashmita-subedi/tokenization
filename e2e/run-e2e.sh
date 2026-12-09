@@ -17,7 +17,7 @@
 #        e2e/run-e2e.sh --keep     (manual testing: starts everything, runs no checks, writes e2e/work/manual.env
 #                                   and keeps running until Ctrl+C; see e2e/MANUAL_TESTING.md)
 #        e2e/run-e2e.sh --threshold [--keep]
-#                                  (threshold OPRF: the broker key is split into 3 bank shares, any 2 of 3 needed. Three
+#                                  (threshold OPRF: the 3 banks generate key shares by DKG, any 2 of 3 needed.     Three
 #                                   share services (SCB, NIC, B3) and a token registry that holds no key replace the single
 #                                   broker; see e2e/THRESHOLD_TESTING.md)
 set -euo pipefail
@@ -36,10 +36,10 @@ WORK=$(mixed "${E2E_WORK:-$ROOT/e2e/work}")
 export MSYS_NO_PATHCONV=1            # Git Bash: do not rewrite "/CN=..." or container paths
 PW=changeit
 
-BROKER_JAR=$ROOT/token-broker-java/target/token-broker.jar
-VAULT_JAR=$ROOT/bank-vault/target/bank-vault-0.1.0.jar
-AGENT_JAR=$ROOT/tokenization-agent/target/tokenization-agent-0.1.0.jar
-VALIDATION_JAR=$ROOT/pi-validation/target/pi-validation-0.1.0.jar
+BROKER_JAR=${BROKER_JAR:-$ROOT/token-broker-java/target/token-broker.jar}   # overridable, e.g. while a manual broker runs from it
+VAULT_JAR=${VAULT_JAR:-$ROOT/bank-vault/target/bank-vault-0.1.0.jar}
+AGENT_JAR=${AGENT_JAR:-$ROOT/tokenization-agent/target/tokenization-agent-0.1.0.jar}
+VALIDATION_JAR=${VALIDATION_JAR:-$ROOT/pi-validation/target/pi-validation-0.1.0.jar}
 for j in "$BROKER_JAR" "$VAULT_JAR" "$AGENT_JAR" "$VALIDATION_JAR"; do
   [ -f "$j" ] || { echo "Missing $j: build first (token-broker-java/mvnw -f pom.xml package -DskipTests)"; exit 2; }
 done
@@ -119,12 +119,12 @@ echo "  OpenBao at $BAO, PostgreSQL databases vault_scb and vault_nic"
 bao() { docker exec -e BAO_ADDR=https://127.0.0.1:8200 -e BAO_CACERT="$BAO_CA" -e BAO_TOKEN=root e2e-bao bao "$@"; }
 add_bank() { java -jar "$BROKER_JAR" add-bank "$1" --cert="$WORK/pki/agent-$(echo "$1" | tr A-Z a-z).pem" | sed -n "s/^API key for $1.*: //p"; }
 cd broker
-HEX=$(java -jar "$BROKER_JAR" init-key --print-openbao | grep -o "kv put .*" | sed 's/.*=//')
-bao kv put secret/token-broker oprf_private_key_hex="$HEX" >/dev/null
-unset HEX
 BROKER_KEY_SCB=$(add_bank SCB)
 BROKER_KEY_NIC=$(add_bank NIC)
 if [ "$THRESHOLD" -eq 0 ]; then
+  HEX=$(java -jar "$BROKER_JAR" init-key --print-openbao | grep -o "kv put .*" | sed 's/.*=//')
+  bao kv put secret/token-broker oprf_private_key_hex="$HEX" >/dev/null
+  unset HEX
   step "Token broker: OPRF key in OpenBao, two banks with pinned certificates, production mode"
   start broker "production mode checks passed" env BROKER_PRODUCTION=true PORT=$BROKER_PORT TLS_ENABLED=true TLS_CLIENT_AUTH=need \
     TLS_KEYSTORE="$WORK/pki/broker.p12" TLS_KEYSTORE_PASSWORD=$PW TLS_TRUSTSTORE="$WORK/pki/trust.p12" TLS_TRUSTSTORE_PASSWORD=$PW \
@@ -132,27 +132,39 @@ if [ "$THRESHOLD" -eq 0 ]; then
     java -jar "$BROKER_JAR"
   cd ..
 else
-  step "Key ceremony: split today's broker key (in OpenBao) into 3 bank shares, any 2 of 3 needed"
-  # The key above plays "today's single broker key". split-key reads it exactly as the broker would (KEY_PROVIDER=openbao).
-  env KEY_PROVIDER=openbao BAO_ADDR=$BAO BAO_CACERT="$WORK/pki/bao-ca.pem" BAO_TOKEN=root java -jar "$BROKER_JAR" split-key \
-    --threshold=2 --member=SCB=https://localhost:$SHARE_SCB_PORT --member=NIC=https://localhost:$SHARE_NIC_PORT \
-    --member=B3=https://localhost:$SHARE_B3_PORT --out="$WORK/ceremony" | tee "$WORK/logs/split-key.log" | sed 's/^/  /'
-  SHARES_FILE=$WORK/ceremony/shares.json
-  KEY_FINGERPRINT=$(sed -n 's/^Key fingerprint.*: //p' "$WORK/logs/split-key.log")
-  # Each bank loads only its own share into its OpenBao (here: one OpenBao container, one path per bank), then the
-  # share files are deleted and the whole key is destroyed: from now on nobody holds k.
+  step "Key ceremony: distributed key generation (DKG) by SCB, NIC and B3, any 2 of 3 needed; nobody ever holds the key"
+  # In production every bank runs its own steps on its own machine with its own PRIVATE folder, and the public
+  # ceremony files are copied between the banks. Here one folder plays the shared ceremony folder.
+  CEREMONY=$WORK/ceremony
+  dkg() { java -jar "$BROKER_JAR" dkg "$@"; }
+  dkg init --dir="$CEREMONY" --threshold=2 --member=SCB=https://localhost:$SHARE_SCB_PORT \
+    --member=NIC=https://localhost:$SHARE_NIC_PORT --member=B3=https://localhost:$SHARE_B3_PORT > "$WORK/logs/dkg.log"
+  for b in SCB NIC B3; do dkg keys --dir="$CEREMONY" --bank=$b --state="$WORK/dkg-private-$(echo $b | tr A-Z a-z)" >> "$WORK/logs/dkg.log"; done
+  # Without --confirm, round1 only prints the key-set fingerprint the banks compare over a separate channel.
+  DKG_FP=$(dkg round1 --dir="$CEREMONY" --bank=SCB --state="$WORK/dkg-private-scb" 2>&1 | sed -n 's/.*--confirm=//p' || true)
+  echo "  key-set fingerprint confirmed by all three banks: $DKG_FP"
+  for r in round1 round2 round3; do
+    for b in SCB NIC B3; do
+      dkg $r --dir="$CEREMONY" --bank=$b --state="$WORK/dkg-private-$(echo $b | tr A-Z a-z)" \
+        $([ $r = round1 ] && echo "--confirm=$DKG_FP") >> "$WORK/logs/dkg.log" 2>&1
+    done
+    echo "  $r: done by SCB, NIC and B3"
+  done
+  dkg finish --dir="$CEREMONY" | tee -a "$WORK/logs/dkg.log" | sed 's/^/  /'
+  SHARES_FILE=$CEREMONY/shares.json
+  KEY_FINGERPRINT=$(sed -n 's/^Key fingerprint: //p' "$WORK/logs/dkg.log" | tail -1)
+  # Each bank loads only its own share into its OpenBao (here: one OpenBao container, one path per bank), then deletes
+  # the share file. The whole key was never computed, so there is nothing else to destroy.
   i=1
   for b in SCB NIC B3; do
     lb=$(echo "$b" | tr A-Z a-z)
-    bao kv put "secret/token-broker-share-$lb" oprf_private_key_hex="$(cat "$WORK/ceremony/share-$i-$b.hex")" >/dev/null
-    rm "$WORK/ceremony/share-$i-$b.hex"
+    bao kv put "secret/token-broker-share-$lb" oprf_private_key_hex="$(cat "$WORK/dkg-private-$lb/share-$i-$b.hex")" >/dev/null
+    rm "$WORK/dkg-private-$lb/share-$i-$b.hex"
     i=$((i + 1))
   done
-  bao kv metadata delete secret/token-broker >/dev/null
-  echo "  each share loaded into its bank's OpenBao path (secret/token-broker-share-<bank>), share files deleted,"
-  echo "  the whole key destroyed (secret/token-broker). Key fingerprint, unchanged: ${KEY_FINGERPRINT:0:16}..."
+  echo "  each bank loaded its own share into its OpenBao path (secret/token-broker-share-<bank>) and deleted the file"
 
-  step "Token registry (BROKER_MODE=registry): issues global tokens, holds NO key"
+  step "Token registry (BROKER_MODE=registry): issues global customer IDs, holds NO key"
   start registry "Started TokenBrokerApplication" env BROKER_PRODUCTION=true BROKER_MODE=registry SHARES_FILE="$SHARES_FILE" \
     PORT=$BROKER_PORT TLS_ENABLED=true TLS_CLIENT_AUTH=need TLS_KEYSTORE="$WORK/pki/broker.p12" TLS_KEYSTORE_PASSWORD=$PW \
     TLS_TRUSTSTORE="$WORK/pki/trust.p12" TLS_TRUSTSTORE_PASSWORD=$PW java -jar "$BROKER_JAR" --spring.application.name=token-registry
@@ -250,7 +262,7 @@ agent_env() {   # lower-case bank, port, vault port, vault agent key, vault admi
     VAULT_TLS_KEYSTORE="$WORK/pki/agent-$1.p12" VAULT_TLS_KEYSTORE_PASSWORD=$PW VAULT_TLS_TRUSTSTORE="$WORK/pki/ca.pem" \
     BROKER_URL=https://localhost:$BROKER_PORT BROKER_API_KEY=$6 \
     BROKER_TLS_KEYSTORE="$WORK/pki/agent-$1.p12" BROKER_TLS_KEYSTORE_PASSWORD=$PW BROKER_TLS_TRUSTSTORE="$WORK/pki/ca.pem" \
-    $(threshold_env "$(echo "$1" | tr a-z A-Z)")
+    $(threshold_env "$(echo "$1" | tr a-z A-Z)") $([ "$THRESHOLD" -eq 0 ] && echo BROKER_ALLOW_SINGLE=true)
 }
 threshold_env() {   # upper-case bank: in threshold mode, the share directory and this bank's key at each share service
   [ "$THRESHOLD" -eq 1 ] || return 0
@@ -321,7 +333,7 @@ FAILED=0
 step "Checks"
 java "$ROOT/e2e/E2eChecks.java" "$WORK" main || FAILED=$((FAILED + $?))
 
-step "Backfill: a NIC customer stored before cross-bank matching (bank-local token) is moved to the global token"
+step "Backfill: a NIC customer stored before cross-bank matching gets its globalCustomerId (bank token unchanged)"
 java "$ROOT/e2e/E2eChecks.java" "$WORK" seed 9600000123 9849999999 "$VAULT_AGENT_KEY_NIC" || FAILED=$((FAILED + $?))
 env $NIC_ENV java -jar "$AGENT_JAR" backfill --out="$WORK/nic-mapping.csv" "${AGENT_ARGS[@]}" 2>&1 | grep -vE "^\s*$|INFO|WARN" | tee "$WORK/logs/backfill.log"
 java "$ROOT/e2e/E2eChecks.java" "$WORK" backfill 9600000123 9849999999 || FAILED=$((FAILED + $?))
@@ -330,12 +342,16 @@ if [ "$THRESHOLD" -eq 1 ]; then
   step "Threshold OPRF: nobody holds the key, and a new customer needs 2 of the 3 banks' share services"
   tcheck() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; FAILED=$((FAILED + 1)); fi; }
   tcheck "the token registry loaded no OPRF key" 'grep -q "registry mode, no OPRF key loaded" "$WORK/logs/registry.log"'
-  tcheck "the registry is bound to the same key fingerprint as the key before the split" \
+  tcheck "the registry is bound to the key fingerprint the DKG ceremony produced" \
     'grep -q "bound to OPRF key fingerprint ${KEY_FINGERPRINT:0:16}" "$WORK/logs/registry.log"'
   tcheck "each share service checked at start-up that it loaded its own share" \
     '[ "$(grep -l "matches the share directory" "$WORK"/logs/share-*.log | wc -l)" -eq 3 ]'
-  tcheck "the whole key is gone from OpenBao" '! bao kv get secret/token-broker >/dev/null 2>&1'
-  tcheck "the secret share files were deleted after loading" '! ls "$WORK"/ceremony/share-*.hex >/dev/null 2>&1'
+  tcheck "no whole OPRF key was ever stored in OpenBao" '! bao kv get secret/token-broker >/dev/null 2>&1'
+  tcheck "anyone can re-verify the ceremony from its public, signed files (dkg finish)" \
+    'java -jar "$BROKER_JAR" dkg finish --dir="$WORK/ceremony" 2>/dev/null | grep -q "matches the ceremony transcript"'
+  tcheck "the ceremony folder holds no secret (no polynomial, share or private key)" \
+    '! grep -rlE "\"a\"|\"encryptionKey\" : \"[0-9a-f]{64}\"|\"signingKey\" : \"[0-9a-f]{64}\"|transportPrivateKey" "$WORK/ceremony" >/dev/null'
+  tcheck "the secret share files were deleted after loading" '! ls "$WORK"/dkg-private-*/share-*.hex >/dev/null 2>&1'
 
   kill "$SHARE_PID_B3"; sleep 2
   java "$ROOT/e2e/E2eChecks.java" "$WORK" register SCB 9861000001 200 "B3's share service down: a new customer still registers (2 of 3)" || FAILED=$((FAILED + $?))

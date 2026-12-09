@@ -25,3 +25,7 @@ keys.properties
 # Logs
 *.log
 logs/
+
+# run-all.sh
+.build/
+run-all-logs/

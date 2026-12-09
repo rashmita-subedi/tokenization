@@ -168,7 +168,9 @@ agent:
 | `VAULT_URL`, `VAULT_API_KEY` | The bank vault and the agent's key there (roles TOKENIZE and REVEAL) |
 | `VAULT_TLS_KEYSTORE`, `VAULT_TLS_KEYSTORE_PASSWORD`, `VAULT_TLS_TRUSTSTORE` | Client certificate for the vault; the vault's CA (PEM or PKCS#12) |
 | `VAULT_ADMIN_API_KEY` | Only for the `backfill` command |
-| `BROKER_URL`, `BROKER_API_KEY` | The broker and the key printed by `add-bank` |
+| `BROKER_URL`, `BROKER_API_KEY` | The broker (threshold mode: the token registry, which holds no key) and the key printed by `add-bank` |
+| `BROKER_SHARES_FILE`, `BROKER_SHARE_API_KEYS` | Threshold mode: the share directory, and this bank's key at each share service (`SCB=tbk_…,NIC=tbk_…`). **Required in production** |
+| `BROKER_ALLOW_SINGLE` | `true` accepts one broker holding the whole key (no `BROKER_SHARES_FILE`). Only for a broker run by a neutral party; **never when Central runs it**, since it would then hold the key and the registry |
 | `BROKER_TLS_KEYSTORE`, `BROKER_TLS_KEYSTORE_PASSWORD`, `BROKER_TLS_TRUSTSTORE` | The certificate pinned at the broker; the broker's CA |
 
 ### 6.3 Start
@@ -216,34 +218,33 @@ These changes are in Central's code base, which is not in this folder.
 1. **PKI envelope.** If `PKIAccessFilter` encrypts request bodies end to end, the agent can't see the PI to tokenize it. Either switch the envelope off for traffic that comes through the agent (mTLS replaces it), or have the agent terminate it.
 2. **Trust the agents.** Accept the banks' agent certificates (mTLS) or keep Central's existing HMAC authentication; the agent passes `Authorization` headers through unchanged.
 3. **Existing data.** Central's database holds real numbers today. Before go-live, every stored mobile must be replaced by the token the bank's agent gives it (`POST /agent/tokenize` at that bank, or the bank exports its mapping).
-4. **Backfill mappings.** When a bank switches cross-bank matching on (section 8 of this runbook), apply its `old_token,new_token` file to every table that stores customer mobiles, **in file order**, in one transaction per file.
-5. **Matching.** The same person at two banks now arrives with the same `customerNumber`. Central's uniqueness rules decide what that means, for example one customer with two bank links.
+4. **The `globalCustomerId` column.** Requests carry the global customer ID in `globalCustomerId`, beside the bank's own token in `customerNumber`. Add the column, **not unique**: the same person at two banks is two rows with the same ID. Match customers across banks on it.
+5. **Backfill files.** When a bank switches cross-bank matching on (section 8), it hands over a `bank_token,global_customer_id` file: set `globalCustomerId` on the customer whose `customerNumber` is `bank_token`. Order does not matter.
 
 ---
 
 ## 8. Switching on cross-bank matching for a bank with existing customers
 
-A bank that already ran the agent has customers under **bank-local** tokens. They must move to the broker's **global** tokens, and Central must move with them.
+A bank that already ran the agent has customers stored without a global customer ID. Their bank tokens (Central's `customerNumber`) do not change; each only needs its ID.
 
-1. Announce a maintenance window. Stop traffic to the agent (registrations made during the move would be sent with old tokens).
-2. Deploy the vault and agent versions from this folder; set the `BROKER_*` settings.
-3. Count first:
+1. Deploy the vault and agent versions from this folder; set the `BROKER_*` settings. From now on a known customer without an ID gets it on its next request.
+2. Count first:
    ```bash
    <agent env> VAULT_ADMIN_API_KEY=... java -jar tokenization-agent-0.1.0.jar backfill --dry-run <same --spring options as the agent>
    ```
-4. Move:
+3. Assign the rest:
    ```bash
    <agent env> VAULT_ADMIN_API_KEY=... java -jar tokenization-agent-0.1.0.jar backfill --out=scb-mapping.csv <same options>
    ```
-   Exit code `0` means every mobile is on its global token. Exit code `1` means some were not moved; run it again. It is safe to stop and re-run: moves already made are skipped, and the mapping file is only appended to.
-5. Give `scb-mapping.csv` to Central to apply **in file order** (section 7, item 4). Order matters: a row may take a token that another row has just given up.
-6. Re-open traffic.
+   Exit code `0` means every mobile has its global customer ID. Exit code `1` means a conflict (a global customer ID already held by another value at this bank: investigate) or an error. It is safe to stop and re-run: values that have an ID are skipped, and the file is only appended to.
+4. Give `scb-mapping.csv` (`bank_token,global_customer_id`) to Central (section 7, item 5).
 
-Every move is also in the vault's hash-chained audit (`action = RETOKEN`, `detail = "from <old token>"`), so a lost mapping file can be rebuilt with:
+Every assignment is also in the vault's hash-chained audit (`action = GLOBAL_ID`, `detail = "global id <ID>"`), so a lost file can be rebuilt with:
 
 ```sql
-SELECT substring(detail from 6) AS old_token, token AS new_token FROM audit_log WHERE action = 'RETOKEN' ORDER BY seq;
+SELECT token AS bank_token, substring(detail from 11) AS global_customer_id FROM audit_log WHERE action = 'GLOBAL_ID' ORDER BY seq;
 ```
+Customers stored with their ID from the start are in `pi_vault.global_id`.
 
 ---
 
@@ -270,7 +271,7 @@ java -jar pi-validation-0.1.0.jar --spring.ssl.bundle.jks.agent.keystore.locatio
 * `/agent/**` needs the right key and role, and reveals go through the vault with the actor;
 * callers without a certificate, or with a certificate from another CA, are refused by the agent, the vault and the broker;
 * the validation proxy stops invalid input and passes valid input through the agent;
-* the backfill moves a pre-existing customer to the global token on PostgreSQL, and the other bank then matches it;
+* the backfill moves a pre-existing customer to the global customer ID on PostgreSQL, and the other bank then matches it;
 * the production guards refuse an agent without TLS, an agent with the embedded vault, a vault with development keys, and a validation proxy aimed straight at Central.
 
 ```bash

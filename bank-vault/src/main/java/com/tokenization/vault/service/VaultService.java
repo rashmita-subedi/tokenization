@@ -36,7 +36,11 @@ public class VaultService {
 
     private static final int MAX_TOKEN_ATTEMPTS = 10;
 
-    public record StoreResult(String token, boolean created) {}
+    /** {@code globalId}: the cross-bank global customer ID stored with the value, or null. */
+    public record StoreResult(String token, boolean created, String globalId) {}
+
+    /** A stored value's bank token and its global customer ID (null when it has none). */
+    public record LookupResult(String token, String globalId) {}
 
     public record RevealResult(String token, String value, int status, String reason) {}
 
@@ -64,42 +68,62 @@ public class VaultService {
 
     /**
      * Stores a value and returns its token. Idempotent: the same value (after normalization) always gets the same token.
-     * {@code suppliedToken} lets another component choose the token (for example the cross-bank broker's global token);
-     * it must have the type's token shape, and must not already belong to a different value.
+     * {@code suppliedToken} lets another component choose the token; it must have the type's token shape, and must not
+     * already belong to a different value.
+     * {@code globalId} is the cross-bank global customer ID from the token registry, kept beside the bank's own token.
+     * A value stored without one gets it on a later store (the backfill); a different one for the same value is a 409.
      */
     public StoreResult store(PiType type, String value, String suppliedToken, Integer retentionDays, Caller caller) {
+        return store(type, value, suppliedToken, null, retentionDays, caller);
+    }
+
+    public StoreResult store(PiType type, String value, String suppliedToken, String globalId, Integer retentionDays, Caller caller) {
         if (suppliedToken != null && !type.isValidToken(suppliedToken)) {
             throw new VaultException(HttpStatus.BAD_REQUEST, "TOKEN_FORMAT", "token does not have the " + type + " token format");
+        }
+        if (globalId != null && !type.isValidToken(globalId)) {
+            throw new VaultException(HttpStatus.BAD_REQUEST, "GLOBAL_ID_FORMAT", "globalId does not have the " + type + " token format");
         }
         String matchKey = crypto.matchKey(type, type.normalize(value));
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         Instant retentionUntil = retentionDays == null ? null : now.plus(Duration.ofDays(retentionDays));
 
-        StoreResult result = null;
+        Outcome outcome = null;
         try {
             // Each attempt is its own transaction: on PostgreSQL a failed INSERT aborts the transaction, so a race on a
             // unique constraint is handled by rolling back and retrying, and the retry sees the winner's row.
-            for (int attempt = 0; attempt < MAX_TOKEN_ATTEMPTS && result == null; attempt++) {
+            for (int attempt = 0; attempt < MAX_TOKEN_ATTEMPTS && outcome == null; attempt++) {
                 try {
-                    result = tx.execute(s -> insertOrReuse(type, value, matchKey, suppliedToken, now, retentionUntil));
+                    outcome = tx.execute(s -> insertOrReuse(type, value, matchKey, suppliedToken, globalId, now, retentionUntil));
                 } catch (DuplicateKeyException race) {
                     // another request stored this value, or took this token, a moment ago: loop and re-read
                 }
             }
-            if (result == null) throw new VaultException(HttpStatus.SERVICE_UNAVAILABLE, "TOKEN_SPACE", "could not allocate a unique token");
+            if (outcome == null) throw new VaultException(HttpStatus.SERVICE_UNAVAILABLE, "TOKEN_SPACE", "could not allocate a unique token");
         } catch (VaultException e) {
             audit.record(new Event("STORE", type, suppliedToken, null, caller.actor(), caller.clientId(), "CONFLICT", e.reason()));
             throw e;
         }
+        StoreResult result = outcome.result();
         if (result.created()) {
-            audit.record(new Event("STORE", type, result.token(), null, caller.actor(), caller.clientId(), "OK", "new token"));
+            audit.record(new Event("STORE", type, result.token(), null, caller.actor(), caller.clientId(), "OK",
+                    result.globalId() == null ? "new token" : "new token, global id " + result.globalId()));
+        } else if (outcome.attached()) {
+            audit.record(new Event("GLOBAL_ID", type, result.token(), null, caller.actor(), caller.clientId(), "OK", "global id " + result.globalId()));
         }
         return result;
     }
 
-    private StoreResult insertOrReuse(PiType type, String value, String matchKey, String supplied, Instant now, Instant retentionUntil) {
+    /** What one attempt did: {@code attached} = an existing value just got its global customer ID. */
+    private record Outcome(StoreResult result, boolean attached) {}
+
+    private Outcome insertOrReuse(PiType type, String value, String matchKey, String supplied, String globalId,
+                                      Instant now, Instant retentionUntil) {
         Optional<Row> existing = repo.findByMatchKey(type, matchKey);
-        if (existing.isPresent()) return reuse(existing.get(), supplied);
+        if (existing.isPresent()) return reuse(existing.get(), supplied, globalId);
+        if (globalId != null && repo.findByGlobalId(globalId).isPresent()) {
+            throw new VaultException(HttpStatus.CONFLICT, "GLOBAL_ID_IN_USE", "this global id already belongs to another value");
+        }
 
         for (int attempt = 0; attempt < MAX_TOKEN_ATTEMPTS; attempt++) {
             String token = supplied != null ? supplied : type.generateToken();
@@ -108,22 +132,32 @@ public class VaultService {
                 continue;                                                   // random collision: draw another
             }
             Encrypted enc = crypto.encrypt(type, token, value);
-            repo.insert(new Row(token, type, matchKey, enc.iv(), enc.ciphertext(), enc.keyVersion(), Status.ACTIVE, now, retentionUntil));
-            return new StoreResult(token, true);       // a DuplicateKeyException is handled by store(), in a fresh transaction
+            repo.insert(new Row(token, type, matchKey, enc.iv(), enc.ciphertext(), enc.keyVersion(), Status.ACTIVE, now, retentionUntil, globalId));
+            return new Outcome(new StoreResult(token, true, globalId), false);       // a DuplicateKeyException is handled by store(), in a fresh transaction
         }
         throw new VaultException(HttpStatus.SERVICE_UNAVAILABLE, "TOKEN_SPACE", "could not allocate a unique token");
     }
 
-    private static StoreResult reuse(Row existing, String supplied) {
+    private Outcome reuse(Row existing, String supplied, String globalId) {
         if (supplied != null && !supplied.equals(existing.token())) {
             throw new VaultException(HttpStatus.CONFLICT, "VALUE_HAS_OTHER_TOKEN", "this value is already stored under a different token");
         }
-        return new StoreResult(existing.token(), false);
+        if (globalId == null || globalId.equals(existing.globalId())) return new Outcome(new StoreResult(existing.token(), false, existing.globalId()), false);
+        if (existing.globalId() != null) {
+            throw new VaultException(HttpStatus.CONFLICT, "VALUE_HAS_OTHER_GLOBAL_ID", "this value already has a different global id");
+        }
+        if (repo.findByGlobalId(globalId).isPresent()) {
+            throw new VaultException(HttpStatus.CONFLICT, "GLOBAL_ID_IN_USE", "this global id already belongs to another value");
+        }
+        if (repo.setGlobalId(existing.token(), globalId) == 0) {
+            throw new VaultException(HttpStatus.CONFLICT, "VALUE_CHANGED", "the value was changed or erased meanwhile; retry");
+        }
+        return new Outcome(new StoreResult(existing.token(), false, globalId), true);
     }
 
-    /** The token for a value, if it is stored. Never creates one. */
-    public Optional<String> lookup(PiType type, String value) {
-        return repo.findByMatchKey(type, crypto.matchKey(type, type.normalize(value))).map(Row::token);
+    /** The token and global customer ID for a value, if it is stored. Never creates anything. */
+    public Optional<LookupResult> lookup(PiType type, String value) {
+        return repo.findByMatchKey(type, crypto.matchKey(type, type.normalize(value))).map(r -> new LookupResult(r.token(), r.globalId()));
     }
 
     // ------------------------------------------------------------------ reveal
@@ -227,8 +261,8 @@ public class VaultService {
     public record RetokenResult(String token, String newToken, boolean changed) {}
 
     /**
-     * Gives a stored value a new token, typically the broker's global token for a value that was stored under a
-     * bank-local token before cross-bank matching was switched on. Idempotent: repeating a move that already happened is
+     * Gives a stored value a new token (an operator re-keying tool; the cross-bank backfill no longer moves tokens, it
+     * attaches the global customer ID with POST /v1/tokens). Idempotent: repeating a move that already happened is
      * a no-op. Refused when the new token already belongs to another row (409 TOKEN_IN_USE: move that row first).
      */
     public RetokenResult retoken(String token, String newToken, Caller caller) {

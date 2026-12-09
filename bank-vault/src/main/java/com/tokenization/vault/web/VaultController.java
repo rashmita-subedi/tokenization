@@ -26,7 +26,7 @@ import java.util.Map;
 @RequestMapping("/v1")
 public class VaultController {
 
-    public record StoreRequest(String type, String value, String token, Integer retentionDays) {}
+    public record StoreRequest(String type, String value, String token, String globalId, Integer retentionDays) {}
     public record LookupRequest(String type, String value) {}
     public record RevealRequest(String token, String purpose) {}
     public record RevealBatchRequest(List<String> tokens, String purpose) {}
@@ -47,19 +47,21 @@ public class VaultController {
         PiType type = requests.type(body.type(), errors);
         requests.value(body.value(), errors);
         if (body.token() != null) requests.token("token", body.token(), errors);
+        if (body.globalId() != null) requests.token("globalId", body.globalId(), errors);
         if (body.retentionDays() != null && (body.retentionDays() < 1 || body.retentionDays() > 36500)) {
             errors.add(new FieldError("retentionDays", "retentionDays must be between 1 and 36500"));
         }
         Requests.failIfAny(errors);
 
-        StoreResult r = vault.store(type, body.value(), body.token(), body.retentionDays(), requests.caller(http, client, false));
+        StoreResult r = vault.store(type, body.value(), body.token(), body.globalId(), body.retentionDays(), requests.caller(http, client, false));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("token", r.token());
         out.put("created", r.created());
+        if (r.globalId() != null) out.put("globalId", r.globalId());
         return ResponseEntity.status(r.created() ? HttpStatus.CREATED : HttpStatus.OK).body(out);
     }
 
-    /** The token for a value if stored, else 404. Never creates a token. */
+    /** The token (and global customer ID, if it has one) for a value if stored, else 404. Never creates anything. */
     @PostMapping("/lookup")
     public Map<String, Object> lookup(HttpServletRequest http, @RequestBody LookupRequest body) {
         requests.require(http, Role.TOKENIZE);
@@ -67,9 +69,12 @@ public class VaultController {
         PiType type = requests.type(body.type(), errors);
         requests.value(body.value(), errors);
         Requests.failIfAny(errors);
-        String token = vault.lookup(type, body.value())
+        VaultService.LookupResult r = vault.lookup(type, body.value())
                 .orElseThrow(() -> new VaultException(HttpStatus.NOT_FOUND, "NOT_STORED", "no token for this value"));
-        return Map.of("token", token);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("token", r.token());
+        if (r.globalId() != null) out.put("globalId", r.globalId());
+        return out;
     }
 
     @PostMapping("/reveal")

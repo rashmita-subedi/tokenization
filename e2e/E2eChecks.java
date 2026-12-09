@@ -45,20 +45,25 @@ public class E2eChecks {
 
         Resp a = post(scb, scbAgent + "/v4/customer/registration", registration(real), null);
         check("SCB registration through SCB's agent", a.status == 200, a.body);
-        String atScb = lastCentral("customerNumber");
+        String atScb = lastCentral("customerNumber"), gid = lastCentral("globalCustomerId");
         Resp b = post(nic, nicAgent + "/v4/customer/registration", registration("+977 984-123-4567"), null);
         check("NIC registration of the same person, typed differently", b.status == 200, b.body);
-        String atNic = lastCentral("customerNumber");
-        check("central gets ONE token for the person from both banks (" + atScb + ")", atScb.equals(atNic) && !atScb.equals(real), atScb + " vs " + atNic);
-        check("the token passes central's own mobile rule", atScb.matches("^9[6-8][0-9]{8}$"), atScb);
+        String atNic = lastCentral("customerNumber"), gidNic = lastCentral("globalCustomerId");
+        check("central gets ONE globalCustomerId for the person from both banks (" + gid + ")", !gid.isEmpty() && gid.equals(gidNic) && !gid.equals(real), gid + " vs " + gidNic);
+        check("customerNumber is each bank's own token (SCB " + atScb + ", NIC " + atNic + ")", !atScb.equals(atNic) && !atScb.equals(gid), atScb + " vs " + atNic);
+        check("both pass central's own mobile rule", atScb.matches("^9[6-8][0-9]{8}$") && gid.matches("^9[6-8][0-9]{8}$"), atScb + " " + gid);
         check("central never received the real number", !centralReceived().contains(real) && !centralReceived().contains("984-123-4567"), "");
         check("SCB's client module gets the real number back", field(a.body, "customerNumber").equals(real), a.body);
+        check("the globalCustomerId in the answer is left as it is", field(a.body, "globalCustomerId").equals(gid), a.body);
 
         post(scb, scbAgent + "/v4/customer/registration", registration("9847654321"), null);
-        check("a different person gets a different token", !lastCentral("customerNumber").equals(atScb), "");
+        check("a different person gets a different globalCustomerId", !lastCentral("globalCustomerId").equals(gid), "");
+        Resp forged = post(scb, scbAgent + "/v4/customer/registration", registration(real).replace("{", "{\"globalCustomerId\":\"9600000000\","), null);
+        check("a globalCustomerId sent by the caller is replaced by the agent's own", forged.status == 200 && lastCentral("globalCustomerId").equals(gid), forged.body);
 
         Resp tok = post(scb, scbAgent + "/agent/tokenize", "{\"type\":\"MOBILE\",\"value\":\"" + real + "\"}", "Bearer " + env("AGENT_TOKENIZE_KEY"));
-        check("/agent/tokenize with the client module's key gives the same token", tok.status == 200 && field(tok.body, "token").equals(atScb), tok.body);
+        check("/agent/tokenize with the client module's key gives the same token and globalCustomerId",
+                tok.status == 200 && field(tok.body, "token").equals(atScb) && field(tok.body, "globalCustomerId").equals(gid), tok.body);
         Resp anon = post(scb, scbAgent + "/agent/tokenize", "{\"type\":\"MOBILE\",\"value\":\"" + real + "\"}", null);
         check("/agent/tokenize without an API key is refused (401)", anon.status == 401, anon.body);
         Resp reveal = post(scb, scbAgent + "/agent/reveal", "{\"token\":\"" + atScb + "\",\"purpose\":\"OTP\"}",
@@ -78,7 +83,8 @@ public class E2eChecks {
         Resp invalid = post(scb, validation + "/v4/customer/registration", registration("12345"), null);
         check("validation proxy: invalid mobile gets 400 and goes nowhere", invalid.status == 400 && centralCount() == before, invalid.body);
         Resp valid = post(scb, validation + "/v4/customer/registration", registration(real), null);
-        check("validation proxy -> SCB agent -> central: still the same token", valid.status == 200 && lastCentral("customerNumber").equals(atScb), valid.body);
+        check("validation proxy -> SCB agent -> central: still the same token and globalCustomerId",
+                valid.status == 200 && lastCentral("customerNumber").equals(atScb) && lastCentral("globalCustomerId").equals(gid), valid.body);
     }
 
     /** Stores a value in NIC's vault under a bank-local token, as the agent did before cross-bank matching was on. */
@@ -88,18 +94,17 @@ public class E2eChecks {
         check("NIC vault holds " + value + " under the bank-local token " + localToken, r.status == 201, r.body);
     }
 
-    /** After the backfill command: the pre-broker value now has its global token, same as another bank gets. */
+    /** After the backfill command: the pre-broker value keeps its bank token and now has its global customer ID. */
     static void backfill(String localToken, String value) throws Exception {
-        HttpClient scb = client("client-module");
-        String scbAgent = "https://localhost:" + env("AGENT_SCB_PORT");
-        Resp tok = post(scb, scbAgent + "/agent/tokenize", "{\"type\":\"MOBILE\",\"value\":\"" + value + "\"}", "Bearer " + env("AGENT_TOKENIZE_KEY"));
-        String global = field(tok.body, "token");
         String mapping = java.nio.file.Files.readString(java.nio.file.Path.of(work, "nic-mapping.csv"));
-        check("backfill mapping says " + localToken + " -> " + global, mapping.contains(localToken + "," + global), mapping);
-        HttpClient nic = client("client-module");
-        Resp nicTok = post(nic, "https://localhost:" + env("AGENT_NIC_PORT") + "/agent/tokenize",
+        Resp nicTok = post(client("client-module"), "https://localhost:" + env("AGENT_NIC_PORT") + "/agent/tokenize",
                 "{\"type\":\"MOBILE\",\"value\":\"" + value + "\"}", "Bearer " + env("AGENT_TOKENIZE_KEY"));
-        check("after the backfill NIC's existing customer matches SCB", field(nicTok.body, "token").equals(global), nicTok.body);
+        String global = field(nicTok.body, "globalCustomerId");
+        check("NIC's existing customer keeps its bank token " + localToken, field(nicTok.body, "token").equals(localToken), nicTok.body);
+        check("backfill mapping says " + localToken + " -> globalCustomerId " + global, !global.isEmpty() && mapping.contains(localToken + "," + global), mapping);
+        Resp scbTok = post(client("client-module"), "https://localhost:" + env("AGENT_SCB_PORT") + "/agent/tokenize",
+                "{\"type\":\"MOBILE\",\"value\":\"" + value + "\"}", "Bearer " + env("AGENT_TOKENIZE_KEY"));
+        check("after the backfill NIC's existing customer matches SCB (same globalCustomerId)", field(scbTok.body, "globalCustomerId").equals(global), scbTok.body);
     }
 
     // ------------------------------------------------------------------ helpers

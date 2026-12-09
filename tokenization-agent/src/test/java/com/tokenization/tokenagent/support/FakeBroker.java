@@ -18,7 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * A token broker for tests: the REAL OPRF evaluation (P256Oprf.Server from the broker's client library) and a registry
- * of match token -> random global token, so two banks get the same token for the same value exactly as with the real
+ * of match token -> random global customer ID, so two banks get the same token for the same value exactly as with the real
  * broker. Records every request body, so a test can prove the broker never saw a real value.
  */
 public final class FakeBroker implements AutoCloseable {

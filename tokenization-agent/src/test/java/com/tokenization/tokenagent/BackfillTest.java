@@ -18,8 +18,9 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Blocker 6 of ARCHITECTURE.md: a bank that already has customers under bank-local tokens switches cross-bank matching on.
- * The backfill moves every stored mobile to the broker's global token and writes the old -> new mapping for central.
+ * Blocker 6 of ARCHITECTURE.md: a bank that already has customers under bank-local tokens switches cross-bank matching
+ * on. The backfill gives every stored mobile its global customer ID (the bank token stays) and writes the
+ * bank_token,global_customer_id pairs central needs for its globalCustomerId column.
  */
 class BackfillTest {
 
@@ -27,13 +28,14 @@ class BackfillTest {
     private final PrintStream quiet = new PrintStream(new ByteArrayOutputStream());
 
     @Test
-    void embeddedVault_existingCustomersMoveToGlobalTokens_andMatchAnotherBank() throws Exception {
+    void embeddedVault_existingCustomersGetTheirGlobalCustomerId_andMatchAnotherBank() throws Exception {
         try (FakeBroker broker = new FakeBroker(); FakeCentral central = new FakeCentral()) {
             String oldA, oldB;
             try (Agent before = Agent.embedded(dir.resolve("scb"), central.url())) {     // broker not enabled yet
                 oldA = before.tokenize("MOBILE", "9843000001");
                 oldB = before.tokenize("MOBILE", "9843000002");
                 before.tokenize("EMAIL", "x@y.co");
+                assertThat(before.globalId("MOBILE", "9843000001")).isNull();
             }
             Path mapping = dir.resolve("mapping.csv");
             try (Agent scb = Agent.embedded(dir.resolve("scb"), central.url(), Agent.broker(broker));
@@ -41,22 +43,23 @@ class BackfillTest {
                 Backfill backfill = scb.ctx.getBean(Backfill.class);
 
                 Backfill.Summary dry = backfill.run(PiType.MOBILE, null, true, quiet);
-                assertThat(dry.wouldMove()).isEqualTo(2);
+                assertThat(dry.wouldAssign()).isEqualTo(2);
                 assertThat(Files.exists(mapping)).isFalse();
 
                 Backfill.Summary run = backfill.run(PiType.MOBILE, mapping, false, quiet);
-                assertThat(run.moved()).isEqualTo(2);
+                assertThat(run.assigned()).isEqualTo(2);
                 assertThat(run.complete()).isTrue();
 
-                String newA = scb.tokenize("MOBILE", "9843000001"), newB = scb.tokenize("MOBILE", "9843000002");
+                assertThat(scb.tokenize("MOBILE", "9843000001")).as("the bank token does not change").isEqualTo(oldA);
+                String gidA = scb.globalId("MOBILE", "9843000001"), gidB = scb.globalId("MOBILE", "9843000002");
                 List<String> lines = Files.readAllLines(mapping);
-                assertThat(lines.get(0)).isEqualTo("old_token,new_token");
-                assertThat(lines.subList(1, lines.size())).containsExactlyInAnyOrder(oldA + "," + newA, oldB + "," + newB);
-                assertThat(nic.tokenize("MOBILE", "9843000001")).as("another bank now matches").isEqualTo(newA);
+                assertThat(lines.get(0)).isEqualTo("bank_token,global_customer_id");
+                assertThat(lines.subList(1, lines.size())).containsExactlyInAnyOrder(oldA + "," + gidA, oldB + "," + gidB);
+                assertThat(nic.globalId("MOBILE", "9843000001")).as("another bank now matches").isEqualTo(gidA);
 
                 // running it again changes nothing and adds nothing to the mapping
                 Backfill.Summary again = backfill.run(PiType.MOBILE, mapping, false, quiet);
-                assertThat(again.moved()).isZero();
+                assertThat(again.assigned()).isZero();
                 assertThat(again.alreadyGlobal()).isEqualTo(2);
                 assertThat(Files.readAllLines(mapping)).hasSize(3);
             }
@@ -64,7 +67,7 @@ class BackfillTest {
     }
 
     @Test
-    void remoteVault_movesValuesInTheVault_andWaitsForABusyToken() throws Exception {
+    void remoteVault_assignsInTheVault_andAKnownCustomerWithoutAnIdGetsItOnItsNextRequest() throws Exception {
         try (FakeVault vault = new FakeVault(); FakeBroker broker = new FakeBroker(); FakeCentral central = new FakeCentral()) {
             List<String> base = List.of("--server.port=0", "--server.address=127.0.0.1", "--spring.jmx.enabled=false",
                     "--spring.datasource.url=jdbc:h2:mem:backfill-remote;DB_CLOSE_DELAY=-1",
@@ -72,23 +75,22 @@ class BackfillTest {
                     "--agent.vault.api-key=" + FakeVault.AGENT_KEY, "--agent.vault.admin-api-key=" + FakeVault.ADMIN_KEY,
                     "--agent.broker.enabled=true", "--agent.broker.url=" + broker.url(), "--agent.broker.api-key=" + FakeBroker.API_KEY);
             try (Agent agent = Agent.start(base)) {
-                // X sits on a local token that sorts first; Y's local token happens to be X's global token. X can only
-                // move once Y has moved out of the way, which the backfill must sort out by itself.
-                String globalX = agent.ctx.getBean(com.tokenization.tokenagent.broker.BrokerGateway.class).globalToken(PiType.MOBILE, "9843000011");
-                String localX = globalX.equals("9600000001") ? "9600000002" : "9600000001";
-                vault.preload(PiType.MOBILE, "9843000011", localX);
-                vault.preload(PiType.MOBILE, "9843000012", globalX);
+                vault.preload(PiType.MOBILE, "9843000011", "9600000001");
+                vault.preload(PiType.MOBILE, "9843000012", "9600000002");
 
                 Path mapping = dir.resolve("remote.csv");
                 Backfill.Summary run = agent.ctx.getBean(Backfill.class).run(PiType.MOBILE, mapping, false, quiet);
                 assertThat(run.complete()).isTrue();
-                assertThat(run.moved()).isEqualTo(2);
+                assertThat(run.assigned()).isEqualTo(2);
+                String gidX = vault.globalIdOf("9600000001");
+                assertThat(gidX).isNotNull().isEqualTo(agent.globalId("MOBILE", "9843000011"));
+                assertThat(Files.readAllLines(mapping)).containsExactly("bank_token,global_customer_id",
+                        "9600000001," + gidX, "9600000002," + vault.globalIdOf("9600000002"));
 
-                String globalY = agent.tokenize("MOBILE", "9843000012");
-                assertThat(agent.tokenize("MOBILE", "9843000011")).isEqualTo(globalX);
-                // file order is the order central must apply: Y leaves globalX before X takes it
-                assertThat(Files.readAllLines(mapping))
-                        .containsExactly("old_token,new_token", globalX + "," + globalY, localX + "," + globalX);
+                // a customer stored before matching, not yet backfilled, gets its ID on its next request
+                vault.preload(PiType.MOBILE, "9843000013", "9600000003");
+                assertThat(agent.register("9843000013").status()).isEqualTo(200);
+                assertThat(central.last()).contains("\"customerNumber\":\"9600000003\"").contains("\"globalCustomerId\":\"" + vault.globalIdOf("9600000003") + "\"");
             }
         }
     }

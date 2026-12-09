@@ -54,7 +54,7 @@ The obvious fixes all leak the number:
 * the bank never learns the broker's key, and
 * the broker never learns the number (it only ever sees a randomly *blinded* version).
 
-The result is the same for every bank, so the broker can hand out **one random global token per customer**, and every bank gets the same one.
+The result is the same for every bank, so the broker can hand out **one random global customer ID per customer**, and every bank gets the same one.
 
 ---
 
@@ -70,8 +70,8 @@ The result is the same for every bank, so the broker can hand out **one random g
 | **Evaluation** | The broker multiplies the blinded point by its secret key `k`. |
 | **Unblinding / finalize** | The bank divides out `r` and hashes the result. That gives the OPRF output, the same at every bank. |
 | **Match token** | `mt_` + first 128 bits (32 hex chars) of the OPRF output. Deterministic: same number + same broker key means the same match token. Example: `mt_bac4c98cea2200a6595195897d349be7`. |
-| **Global token** | The token given to Central. **Random**, created the first time any bank presents a given match token, stored in the registry. Example: `9692479851`. |
-| **Registry** | SQLite table mapping `match token → global token`. Contains no PII and no keys. |
+| **Global customer ID** | The token given to Central. **Random**, created the first time any bank presents a given match token, stored in the registry. Example: `9692479851`. |
+| **Registry** | SQLite table mapping `match token → global customer ID`. Contains no PII and no keys. |
 | **API key** | `tbk_...` secret given to each bank. The broker stores only its SHA-256. |
 | **MASTER_KEY** | 256-bit key that encrypts the OPRF key on disk (file key provider only). |
 | **Identifier type** | Kind of value being tokenized (`MOBILE` today). Configured in `config/types.json`. |
@@ -87,7 +87,7 @@ The result is the same for every bank, so the broker can hand out **one random g
  │   └─ BrokerClient ──(1) blinded point────────────────┐               │
  │         ▲         ◄─(2) evaluated point──────────────┤               │
  │         │         ──(3) match token ─────────────────┤               │
- │         │         ◄─(4) global token ────────────────┤               │
+ │         │         ◄─(4) global customer ID ────────────────┤               │
  └─────────┼────────────────────────────────────────────┼───────────────┘
            │                                            ▼
            │                         ┌──────────── TOKEN BROKER ────────────┐
@@ -105,7 +105,7 @@ The result is the same for every bank, so the broker can hand out **one random g
 
 ### Who knows what
 
-| Party | Real number | OPRF key `k` | Match token | Global token |
+| Party | Real number | OPRF key `k` | Match token | Global customer ID |
 |---|---|---|---|---|
 | Bank agent | **Yes** (its own customers) | No | Yes | Yes |
 | Broker | **No** (sees only blinded points) | **Yes** | Yes | Yes |
@@ -113,7 +113,7 @@ The result is the same for every bank, so the broker can hand out **one random g
 | Someone who steals `registry.db` alone | No | No | Yes | Yes |
 | Network eavesdropper (TLS assumed) | No | No | No | No |
 
-The global token is random, so Central and anyone who has only the registry have nothing to reverse. See [section 14](#14-security-properties-and-limits) for what the broker operator could do with the key.
+The global customer ID is random, so Central and anyone who has only the registry have nothing to reverse. See [section 14](#14-security-properties-and-limits) for what the broker operator could do with the key.
 
 ---
 
@@ -152,8 +152,8 @@ Key points:
 1. **The type is part of the input** (`"MOBILE" \u001F value`). A future `NATIONAL_ID` with the same digits can never collide with a mobile.
 2. **`r` is fresh and random every time**, so the broker sees a different blinded point even when the same bank asks for the same number twice. It cannot tell repeat requests apart at the OPRF step.
 3. **The output does not depend on `r`**: `(1/r)·k·r·P = k·P`. That is why every bank gets the same match token (tested in `matchTokenDoesNotDependOnTheRandomBlinding`).
-4. **The global token is random**, not derived from the number. It is only *linked* to the match token through the registry.
-5. For `MOBILE`, the global token is shaped like a mobile number (`9[6-8]` + 8 digits) so Central's existing `@Pattern` validation keeps working.
+4. **The global customer ID is random**, not derived from the number. It is only *linked* to the match token through the registry.
+5. For `MOBILE`, the global customer ID is shaped like a mobile number (`9[6-8]` + 8 digits) so Central's existing `@Pattern` validation keeps working.
 
 ### Wire format (compatible with the Node broker and `@cloudflare/voprf-ts`)
 
@@ -177,7 +177,7 @@ Key points:
 | **OPRF (this service)** | The broker never sees the number, banks never see the key, and the result is consistent across banks. |
 | Cloud KMS holds `k` | Not possible: OPRF needs the full point `k·P`, and KMS ECDH APIs return only the x-coordinate. Use OpenBao or an HSM that returns the full point. |
 
-Why random global tokens rather than using the match token itself? The global token keeps the format Central already expects (a 10-digit mobile shape), and it keeps Central fully separated from the OPRF output. Even if the OPRF key leaked, Central's data would hold no OPRF values to test guesses against.
+Why random global customer IDs rather than using the match token itself? The global customer ID keeps the format Central already expects (a 10-digit mobile shape), and it keeps Central fully separated from the OPRF output. Even if the OPRF key leaked, Central's data would hold no OPRF values to test guesses against.
 
 ---
 
@@ -259,7 +259,7 @@ src/main/resources/
 CREATE TABLE token_registry (
   match_token TEXT PRIMARY KEY,     -- mt_ + 32 hex
   type        TEXT NOT NULL,        -- MOBILE
-  token       TEXT NOT NULL UNIQUE, -- the global token
+  token       TEXT NOT NULL UNIQUE, -- the global customer ID
   issued_by   TEXT NOT NULL,        -- bank that registered it FIRST
   created_at  INTEGER NOT NULL      -- epoch milliseconds
 );
@@ -314,7 +314,7 @@ Applies the secret key to a blinded point.
 
 ### `POST /token/issue`
 
-Returns the global token for a match token, creating it on first sight.
+Returns the global customer ID for a match token, creating it on first sight.
 
 ```json
 // request
@@ -925,7 +925,7 @@ Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfi
 | 18 | Wrong `MASTER_KEY` | Refuses to start: "Cannot unwrap the OPRF key … (wrong MASTER_KEY or damaged file)". |
 | 19 | `banks.json` missing | Refuses to start: "No banks file at … Create one with add-bank". |
 | 20 | **OPRF key lost, regenerated or wrong** | The broker **refuses to start** ("does not match the key this registry was built with") instead of silently issuing new tokens. If the key is truly lost there is no recovery: every number would produce a new match token, so every cross-bank link breaks. **Back up the key.** |
-| 21 | `registry.db` lost, key intact | Restore it from the latest `backup` (11.12). Without a backup, the global tokens are re-drawn and no longer equal what banks and Central already hold. |
+| 21 | `registry.db` lost, key intact | Restore it from the latest `backup` (11.12). Without a backup, the global customer IDs are re-drawn and no longer equal what banks and Central already hold. |
 | 21a | Broker started with `HOST=0.0.0.0` and no TLS | Refuses to start ("plain HTTP on 0.0.0.0"), unless `ALLOW_PLAIN_HTTP=true` is set for a local TLS proxy. |
 | 21b | `BROKER_PRODUCTION=true` with any missing safeguard | Refuses to start and lists every missing item. |
 | 21c | A bank's API key is stolen, but not its certificate's private key | `401`: the key only works on a connection with that bank's pinned certificate. |
@@ -945,7 +945,7 @@ Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfi
 * The broker never receives a real value; it sees only `r·P` for a fresh random `r`.
 * The broker cannot link two evaluate calls for the same value (different `r` each time).
 * Banks never learn `k`.
-* Central and anyone holding only `registry.db` cannot reverse anything: global tokens are random.
+* Central and anyone holding only `registry.db` cannot reverse anything: global customer IDs are random.
 * No PII in responses, errors (`rejectedValue` is never returned) or logs (only exception class names are logged).
 * API keys are stored only as SHA-256 hashes and checked in constant time.
 * Tokens are never cached (`Cache-Control: no-store`).
@@ -957,7 +957,7 @@ Broker 4xx errors other than 429 are mapped to **502** on purpose, so a misconfi
 * **The key holder could brute-force mobiles.** Mobiles have low entropy (about 3×10⁸ values). Whoever holds `k` (the broker operator, or anyone who steals the key) can compute the match token for every possible mobile and so map `match token → number` for the whole registry. Protect `k` (OpenBao/HSM, never next to the DB, access-controlled) and keep the broker operated **separately from Central**.
 * **A bank can query any number** (by design, since it must be able to register any customer). Rate limits are what stop a bank from enumerating: at 60 per minute, all 3×10⁸ mobiles would take years. Keep limits tight and watch the audit table.
 * **The broker learns linkage metadata**: which bank first registered a match token (`issued_by`), and, while it runs, that two banks asked for the same match token. It does not learn who the person is.
-* Global tokens for `MOBILE` **look like real mobile numbers**. Downstream systems must never treat them as dialable.
+* Global customer IDs for `MOBILE` **look like real mobile numbers**. Downstream systems must never treat them as dialable.
 * `P256Oprf` uses `BigInteger` arithmetic, which is not constant time. This matters mainly on the bank side (which hashes the real value) against an attacker with precise local timing. Review it before production.
 * TLS/mTLS is built in but **off by default** for local development. Production mode enforces it.
 * `GET /health` needs no authentication and reveals the registry size (the number of distinct customers). Under mTLS only holders of a trusted certificate can reach it at all.
@@ -1091,7 +1091,7 @@ Before rolling out to all banks:
 No. It sees only random-looking curve points (`r·P`) and match tokens.
 
 **Can Central find out the number from the token?**
-No. The global token is random, and its only link to the number is through the registry and the broker's key, neither of which Central has.
+No. The global customer ID is random, and its only link to the number is through the registry and the broker's key, neither of which Central has.
 
 **Why do banks call `/oprf/evaluate` and then `/token/issue` separately?**
 The broker can compute only on blinded data. The bank must unblind locally to get the match token, and only then can the broker look it up.
